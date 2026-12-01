@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 env:
@@ -44,6 +45,12 @@ jobs:
           key: uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
           restore-keys: |
             uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
+      - name: Cache vcpkg checkout
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.vcpkg
+          key: uarch-vcpkg-aa40adda5352-${{ runner.os }}
       - name: Configure CMake and vcpkg dependencies
         env:
           CI_PAT: ${{ secrets.CI_PAT }}
@@ -85,6 +92,12 @@ jobs:
           key: uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}-${{ matrix.compiler }}
           restore-keys: |
             uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}-
+      - name: Cache vcpkg checkout
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.vcpkg
+          key: uarch-vcpkg-aa40adda5352-${{ runner.os }}
       - name: Configure CMake and vcpkg dependencies
         env:
           CI_PAT: ${{ secrets.CI_PAT }}
@@ -178,6 +191,12 @@ jobs:
           key: uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
           restore-keys: |
             uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
+      - name: Cache vcpkg checkout
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.vcpkg
+          key: uarch-vcpkg-aa40adda5352-${{ runner.os }}
       - name: Configure CMake and vcpkg dependencies
         env:
           CI_PAT: ${{ secrets.CI_PAT }}
