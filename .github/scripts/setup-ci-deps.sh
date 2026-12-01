@@ -1,27 +1,106 @@
 #!/usr/bin/env bash
+# Provision vcpkg and an isolated overlay directory for uarch CI.
+# NEVER mutates or deletes $HOME/.local/vcpkg.
 set -euo pipefail
 
-uv tool install 'cmake>=4.0,<5'
-export PATH="$HOME/.local/bin:$PATH"
-if [[ -n "${GITHUB_PATH:-}" ]]; then
-    printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+if ! command -v cmake >/dev/null 2>&1 || [[ "$(cmake --version | head -n 1 | awk '{print $3}')" != 4.* ]]; then
+    uv tool install 'cmake>=4.0,<5'
+    export PATH="$HOME/.local/bin:$PATH"
+    if [[ -n "${GITHUB_PATH:-}" ]]; then
+        printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+    fi
 fi
-mkdir -p "$HOME/.cache/ccache" "$HOME/.cache/vcpkg/archives"
-vcpkg_root="$HOME/.vcpkg"
-if [[ ! -d "$vcpkg_root" ]]; then
-    git clone --filter=blob:none https://github.com/microsoft/vcpkg.git "$vcpkg_root"
-    git -C "$vcpkg_root" checkout --detach 2273a28f34ce5aac8be50b3b6b44da7fc1722e06
-fi
+
+vcpkg_root="${VCPKG_ROOT:-$HOME/.vcpkg}"
+vcpkg_baseline="aa40adda5352e87655b8583cfb2451d5e9e276fd"
+default_overlay_ref="88af27a10f434f1092aefa0e19afc4816611962c"
+
+cache_root="${CLT_CI_CACHE_DIR:-$HOME/.cache/clt-ci}"
+mirror_dir="${CLT_VCPKG_OVERLAY_DIR:-$HOME/.local/vcpkg}"
+overlay_ref="${CLT_VCPKG_OVERLAY_REF:-$default_overlay_ref}"
+overlay_url="${CLT_VCPKG_OVERLAY_URL:-https://github.com/Central-Limit-Trading/vcpkg.git}"
+ccache_dir="${CCACHE_DIR:-$HOME/.cache/ccache}"
+vcpkg_archives="${VCPKG_DEFAULT_BINARY_CACHE:-$HOME/.cache/vcpkg/archives}"
+vcpkg_downloads="${VCPKG_DOWNLOADS:-$HOME/.vcpkg/downloads}"
+toolchain_root="${TOOLCHAIN_ROOT:-$HOME/.local/toolchain}"
+
+mkdir -p "$cache_root" "$ccache_dir" "$vcpkg_archives" "$toolchain_root"
+
 if [[ ! -x "$vcpkg_root/vcpkg" ]]; then
-    "$vcpkg_root/bootstrap-vcpkg.sh" -disableMetrics
+    if [[ ! -d "$vcpkg_root" || -z "$(find "$vcpkg_root" -mindepth 1 -maxdepth 1 ! -name downloads 2>/dev/null)" ]]; then
+        tmp_vcpkg="$(mktemp -d "${TMPDIR:-/tmp}/vcpkg-clone.XXXXXX")"
+        git clone --filter=blob:none https://github.com/microsoft/vcpkg.git "$tmp_vcpkg"
+        git -C "$tmp_vcpkg" fetch --depth 1 origin "$vcpkg_baseline"
+        git -C "$tmp_vcpkg" checkout --detach "$vcpkg_baseline"
+        mkdir -p "$vcpkg_root"
+        cp -a "$tmp_vcpkg/." "$vcpkg_root/"
+        rm -rf "$tmp_vcpkg"
+        "$vcpkg_root/bootstrap-vcpkg.sh" -disableMetrics
+    elif [[ -d "$vcpkg_root/.git" || -f "$vcpkg_root/bootstrap-vcpkg.sh" ]]; then
+        "$vcpkg_root/bootstrap-vcpkg.sh" -disableMetrics
+    else
+        printf 'Existing vcpkg directory has no executable at %s/vcpkg\n' "$vcpkg_root" >&2
+        exit 1
+    fi
 fi
-port="$HOME/.local/vcpkg/clapp"
-if [[ ! -d "$port" ]]; then
-    mkdir -p "$port"
-    cat > "$port/vcpkg.json" <<'JSON'
+mkdir -p "$vcpkg_downloads"
+
+resolve_overlay_ports() {
+    (
+        exec 9>"${cache_root}/vcpkg-overlay.lock"
+        flock 9
+
+        if [[ -n "$overlay_ref" ]]; then
+            local snap="${cache_root}/vcpkg/${overlay_ref}"
+            if [[ -d "$snap/.git" ]] && [[ "$(git -C "$snap" rev-parse --verify HEAD 2>/dev/null || true)" == "$overlay_ref" ]]; then
+                printf '%s\n' "$snap"
+                exit 0
+            fi
+            if [[ -e "$mirror_dir/.git" ]]; then
+                if ! git -C "$mirror_dir" cat-file -e "${overlay_ref}^{commit}" 2>/dev/null; then
+                    if [[ -n "${CI_PAT:-}" ]]; then
+                        git -C "$mirror_dir" \
+                            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CI_PAT" | base64 -w0)" \
+                            fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null || true
+                    else
+                        GIT_TERMINAL_PROMPT=0 git -C "$mirror_dir" fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null || true
+                    fi
+                fi
+            elif [[ ! -e "$mirror_dir" && ! -L "$mirror_dir" && -n "${CI_PAT:-}" ]]; then
+                mkdir -p "$(dirname "$mirror_dir")"
+                local tmp_mirror
+                tmp_mirror="$(mktemp -d "$(dirname "$mirror_dir")/.vcpkg-mirror.XXXXXX")"
+                if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CI_PAT" | base64 -w0)" \
+                        clone --quiet "$overlay_url" "$tmp_mirror" 2>/dev/null; then
+                    mv -T --no-clobber "$tmp_mirror" "$mirror_dir" 2>/dev/null || rm -rf "$tmp_mirror"
+                else
+                    rm -rf "$tmp_mirror"
+                fi
+            fi
+            if [[ -e "$mirror_dir/.git" ]] && git -C "$mirror_dir" cat-file -e "${overlay_ref}^{commit}" 2>/dev/null; then
+                mkdir -p "$(dirname "$snap")"
+                local tmp_snap
+                tmp_snap="$(mktemp -d "$(dirname "$snap")/.snap-${overlay_ref:0:12}.XXXXXX")"
+                git clone --quiet --no-checkout "$mirror_dir" "$tmp_snap"
+                git -C "$tmp_snap" checkout --quiet --detach "$overlay_ref"
+                rm -rf "$snap"
+                mv "$tmp_snap" "$snap"
+                printf '%s\n' "$snap"
+                exit 0
+            fi
+        fi
+
+        local dest="${cache_root}/ci-ports/uarch-clapp-f46c898c"
+        if [[ ! -f "${dest}/.complete" ]]; then
+            mkdir -p "$(dirname "$dest")"
+            local tmp_dest
+            tmp_dest="$(mktemp -d "$(dirname "$dest")/.uarch-ports.XXXXXX")"
+            mkdir -p "${tmp_dest}/clapp"
+            cat > "${tmp_dest}/clapp/vcpkg.json" <<'JSON'
 {
   "name": "clapp",
   "version": "0.1.0",
+  "port-version": 1,
   "description": "Header-only C++26 command-line parser",
   "license": "MIT",
   "supports": "linux",
@@ -31,7 +110,7 @@ if [[ ! -d "$port" ]]; then
   ]
 }
 JSON
-    cat > "$port/portfile.cmake" <<'CMAKE'
+            cat > "${tmp_dest}/clapp/portfile.cmake" <<'CMAKE'
 vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 set(VCPKG_BUILD_TYPE release)
 vcpkg_from_git(
@@ -51,6 +130,30 @@ file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug")
 set(VCPKG_POLICY_EMPTY_PACKAGE enabled)
 vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE")
 CMAKE
+            touch "${tmp_dest}/.complete"
+            rm -rf "$dest"
+            mv "$tmp_dest" "$dest"
+        fi
+        printf '%s\n' "$dest"
+    )
+}
+
+resolved_overlay="$(resolve_overlay_ports)"
+echo "Resolved vcpkg overlay ports: ${resolved_overlay}"
+if [[ -n "${GITHUB_ENV:-}" ]]; then
+    {
+        echo "CLT_CI_CACHE_DIR=$cache_root"
+        echo "CCACHE_DIR=$ccache_dir"
+        echo "CCACHE_NOHASHDIR=${CCACHE_NOHASHDIR:-1}"
+        echo "TOOLCHAIN_ROOT=$toolchain_root"
+        echo "VCPKG_DEFAULT_BINARY_CACHE=$vcpkg_archives"
+        echo "VCPKG_BINARY_SOURCES=${VCPKG_BINARY_SOURCES:-clear;files,${vcpkg_archives},readwrite}"
+        echo "VCPKG_DOWNLOADS=$vcpkg_downloads"
+        echo "VCPKG_OVERLAY_PORTS=$resolved_overlay"
+    } >> "$GITHUB_ENV"
+fi
+if [[ -n "${VCPKG_OVERLAY_PORTS_FILE:-}" ]]; then
+    printf '%s\n' "$resolved_overlay" > "$VCPKG_OVERLAY_PORTS_FILE"
 fi
 cmake --version
 "$vcpkg_root/vcpkg" version
