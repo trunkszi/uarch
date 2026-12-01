@@ -26,6 +26,24 @@ toolchain_root="${TOOLCHAIN_ROOT:-$HOME/.local/toolchain}"
 
 mkdir -p "$cache_root" "$ccache_dir" "$vcpkg_archives" "$toolchain_root"
 
+bootstrap_vcpkg_with_retry() {
+    local root="$1"
+    local attempt=1
+    local max_attempts=5
+    while (( attempt <= max_attempts )); do
+        if "$root/bootstrap-vcpkg.sh" -disableMetrics; then
+            return 0
+        fi
+        if (( attempt == max_attempts )); then
+            return 1
+        fi
+        local delay=$(( attempt * 5 + (RANDOM % 4) ))
+        printf 'bootstrap-vcpkg.sh failed (attempt %d/%d); retrying in %ds...\n' "$attempt" "$max_attempts" "$delay" >&2
+        sleep "$delay"
+        attempt=$(( attempt + 1 ))
+    done
+}
+
 if [[ ! -x "$vcpkg_root/vcpkg" ]]; then
     if [[ ! -d "$vcpkg_root" || -z "$(find "$vcpkg_root" -mindepth 1 -maxdepth 1 ! -name downloads 2>/dev/null)" ]]; then
         tmp_vcpkg="$(mktemp -d "${TMPDIR:-/tmp}/vcpkg-clone.XXXXXX")"
@@ -35,9 +53,9 @@ if [[ ! -x "$vcpkg_root/vcpkg" ]]; then
         mkdir -p "$vcpkg_root"
         cp -a "$tmp_vcpkg/." "$vcpkg_root/"
         rm -rf "$tmp_vcpkg"
-        "$vcpkg_root/bootstrap-vcpkg.sh" -disableMetrics
+        bootstrap_vcpkg_with_retry "$vcpkg_root"
     elif [[ -d "$vcpkg_root/.git" || -f "$vcpkg_root/bootstrap-vcpkg.sh" ]]; then
-        "$vcpkg_root/bootstrap-vcpkg.sh" -disableMetrics
+        bootstrap_vcpkg_with_retry "$vcpkg_root"
     else
         printf 'Existing vcpkg directory has no executable at %s/vcpkg\n' "$vcpkg_root" >&2
         exit 1
