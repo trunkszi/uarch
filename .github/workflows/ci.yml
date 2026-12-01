@@ -6,14 +6,17 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CLT_VCPKG_OVERLAY_REF: "88af27a10f434f1092aefa0e19afc4816611962c"
 
 jobs:
   cli-and-lint:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        if: runner.environment != 'self-hosted'
       - name: Install build tools
+        if: runner.environment != 'self-hosted'
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -34,6 +37,7 @@ jobs:
             sudo apt-get install -y clang-tidy
           fi
       - name: Cache prebuilt toolchains
+        if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.local/toolchain
@@ -41,6 +45,8 @@ jobs:
           restore-keys: |
             uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
       - name: Configure CMake and vcpkg dependencies
+        env:
+          CI_PAT: ${{ secrets.CI_PAT }}
         run: bash .github/scripts/setup-ci-deps.sh
       - name: Provision clang-glibc and gcc-glibc
         run: |
@@ -59,7 +65,7 @@ jobs:
         run: ./uarch tidy -c clang-glibc
 
   release-and-verify:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -67,9 +73,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        if: runner.environment != 'self-hosted'
       - name: Install build tools
+        if: runner.environment != 'self-hosted'
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build xz-utils curl ccache zip unzip pkg-config
       - name: Cache prebuilt toolchains
+        if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.local/toolchain
@@ -77,6 +86,8 @@ jobs:
           restore-keys: |
             uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}-
       - name: Configure CMake and vcpkg dependencies
+        env:
+          CI_PAT: ${{ secrets.CI_PAT }}
         run: bash .github/scripts/setup-ci-deps.sh
       - name: Provision toolchain
         run: |
@@ -147,7 +158,7 @@ jobs:
           "${consumer}/build/freestanding_consumer"
 
   sanitizers:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -155,9 +166,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        if: runner.environment != 'self-hosted'
       - name: Install build tools
+        if: runner.environment != 'self-hosted'
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build xz-utils curl ccache zip unzip pkg-config
       - name: Cache prebuilt toolchains
+        if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.local/toolchain
@@ -165,6 +179,8 @@ jobs:
           restore-keys: |
             uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
       - name: Configure CMake and vcpkg dependencies
+        env:
+          CI_PAT: ${{ secrets.CI_PAT }}
         run: bash .github/scripts/setup-ci-deps.sh
       - name: Provision toolchain
         run: |

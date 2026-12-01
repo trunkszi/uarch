@@ -458,6 +458,7 @@ def test_toolchain_compiler_resolved(monkeypatch, tmp_path):
 def test_preset_compiler_expands_home(monkeypatch, tmp_path):
     from cli import preset
 
+    monkeypatch.delenv("TOOLCHAIN_ROOT", raising=False)
     monkeypatch.setenv("HOME", "/srv/builder")
     resolved = preset.get_preset_compiler("clang-glibc-release")
     assert resolved == "/srv/builder/.local/toolchain/clang-glibc/bin/clang++"
