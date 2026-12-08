@@ -4,86 +4,150 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      full_suite:
+        description: Run full matrix and non-core tests
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  FULL_SUITE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite == true) }}
+  PYTHONDONTWRITEBYTECODE: "1"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   CLT_VCPKG_OVERLAY_REF: "88af27a10f434f1092aefa0e19afc4816611962c"
 
 jobs:
-  cli-and-lint:
+  classify:
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+      cli_only: ${{ steps.paths.outputs.cli_only }}
+      run_cpp: ${{ steps.paths.outputs.run_cpp }}
+      full_suite: ${{ steps.paths.outputs.full_suite }}
+      compilers: ${{ steps.paths.outputs.compilers }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+      - name: Select CI checks
+        id: paths
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          docs_only=false
+          cli_only=false
+          run_cpp=true
+          compilers='["clang-glibc","gcc-musl"]'
+          if [[ "$FULL_SUITE" == true ]]; then
+            compilers='["clang-glibc","gcc-glibc","clang-musl","gcc-musl"]'
+          elif [[ "$EVENT_NAME" == pull_request ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            changes=$(mktemp "${RUNNER_TEMP}/uarch-changes.XXXXXX")
+            trap 'rm -f "$changes"' EXIT
+            git diff --name-only --no-renames -z "$BASE_SHA" HEAD > "$changes"
+            mapfile -d '' -t paths < "$changes"
+            if (( ${#paths[@]} )); then
+              cli_re='^(do|uarch|scripts/cli/.*)$'
+              docs_re='^(README.*\.md|docs/.*|.*/README\.md)$'
+              docs_only=true
+              cli_only=true
+              for file in "${paths[@]}"; do
+                [[ "$file" =~ $docs_re ]] || docs_only=false
+                [[ "$file" =~ $cli_re ]] || cli_only=false
+              done
+              if [[ "$docs_only" == true || "$cli_only" == true ]]; then
+                run_cpp=false
+              fi
+            fi
+          fi
+          {
+            echo "docs_only=$docs_only"
+            echo "cli_only=$cli_only"
+            echo "run_cpp=$run_cpp"
+            echo "full_suite=$FULL_SUITE"
+            echo "compilers=$compilers"
+          } >> "$GITHUB_OUTPUT"
+
+  docs:
+    needs: classify
+    if: needs.classify.outputs.docs_only == 'true'
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        if: runner.environment != 'self-hosted'
-      - name: Install build tools
-        if: runner.environment != 'self-hosted'
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build xz-utils curl ccache zip unzip pkg-config ca-certificates gnupg wget
-          codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME}")"
-          installed=0
-          if wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-              | sudo gpg --dearmor -o /usr/share/keyrings/apt-llvm-org.gpg; then
-            echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.gpg] http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-23 main" \
-              | sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
-            if sudo apt-get update && sudo apt-get install -y clang-tidy-23; then
-              installed=1
-            fi
-          fi
-          if [ "${installed}" -ne 1 ]; then
-            sudo rm -f /etc/apt/sources.list.d/llvm-23.list
-            sudo apt-get update
-            sudo apt-get install -y clang-tidy
-          fi
-      - name: Cache prebuilt toolchains
-        if: runner.environment != 'self-hosted'
-        uses: actions/cache@v4
         with:
-          path: ~/.local/toolchain
-          key: uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
-          restore-keys: |
-            uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
-      - name: Cache vcpkg checkout
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
         if: runner.environment != 'self-hosted'
-        uses: actions/cache@v4
         with:
-          path: ~/.vcpkg
-          key: uarch-vcpkg-aa40adda5352-${{ runner.os }}
-      - name: Configure CMake and vcpkg dependencies
-        env:
-          CI_PAT: ${{ secrets.CI_PAT }}
-        run: bash .github/scripts/setup-ci-deps.sh
-      - name: Provision clang-glibc and gcc-glibc
+          enable-cache: true
+          cache-dependency-glob: scripts/cli/uv.lock
+      - name: Check Markdown
+        shell: bash
         run: |
-          set -euo pipefail
-          for sdk in clang-glibc gcc-glibc; do
-            cmake -S . -B "${{ runner.temp }}/provision-${sdk}" -G Ninja \
-              -DUARCH_TOOLCHAIN_NAME="${sdk}" \
-              -DUARCH_BUILD_TESTS=OFF -DUARCH_BUILD_EXAMPLES=OFF -DUARCH_BUILD_TOOLS=OFF \
-              -DUARCH_BUILD_BENCHES=OFF -DCMAKE_BUILD_TYPE=Release
-          done
-      - name: CLI tests
-        run: uv run --project scripts/cli pytest scripts/cli/tests -q
-      - name: Format
-        run: ./uarch format --check
-      - name: Tidy
-        run: ./uarch tidy -c clang-glibc
+          mapfile -d '' -t files < <(git ls-files -z -- '*.md')
+          if (( ${#files[@]} )); then
+            uvx rumdl check --no-cache -d MD013 -- "${files[@]}"
+          fi
 
-  release-and-verify:
+  cli:
+    needs: classify
+    if: needs.classify.outputs.cli_only == 'true'
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
+    env:
+      UARCH_CLI_ONLY: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        if: runner.environment != 'self-hosted'
+        with:
+          enable-cache: true
+          cache-dependency-glob: scripts/cli/uv.lock
+      - name: Install CMake for CLI contract tests
+        run: |
+          uv tool install 'cmake>=4,<5'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: CLI tests and lint
+        run: |
+          uv run --project scripts/cli --group dev --frozen pytest -q scripts/cli/tests
+          uv run --project scripts/cli --group dev --frozen ruff check scripts/cli
+
+  debug:
+    needs: classify
+    if: needs.classify.outputs.run_cpp == 'true'
+    name: ${{ matrix.compiler }}-debug
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
-        compiler: [clang-glibc, gcc-glibc, clang-musl, gcc-musl]
+        compiler: ${{ fromJSON(needs.classify.outputs.compilers) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ matrix.compiler == 'clang-glibc' && needs.classify.outputs.full_suite == 'false' && '0' || '1' }}
+      - uses: astral-sh/setup-uv@v6
         if: runner.environment != 'self-hosted'
+        with:
+          enable-cache: true
+          cache-dependency-glob: scripts/cli/uv.lock
       - name: Install build tools
         if: runner.environment != 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build xz-utils curl ccache zip unzip pkg-config
+        run: sudo apt-get update && sudo apt-get install -y gnupg cmake ninja-build xz-utils curl ccache zip unzip pkg-config
       - name: Cache prebuilt toolchains
         if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
@@ -111,19 +175,76 @@ jobs:
               *" ${sdk} "*) continue ;;
             esac
             seen="${seen} ${sdk}"
-            cmake -S . -B "${{ runner.temp }}/provision-${sdk}" -G Ninja \
+            cmake -S . -B "${{ github.workspace }}/build/provision-${sdk}" -G Ninja \
               -DUARCH_TOOLCHAIN_NAME="${sdk}" \
               -DUARCH_BUILD_TESTS=OFF -DUARCH_BUILD_EXAMPLES=OFF -DUARCH_BUILD_TOOLS=OFF \
-              -DUARCH_BUILD_BENCHES=OFF -DCMAKE_BUILD_TYPE=Release
+              -DUARCH_BUILD_BENCHES=OFF -DCMAKE_BUILD_TYPE=Debug
           done
-      - name: Test
-        run: ./uarch test -c ${{ matrix.compiler }}
-      - name: Verify
-        run: ./uarch verify all -c ${{ matrix.compiler }}
-      - name: Install and consume
+      - name: Configure, build, and test Debug
+        shell: bash
+        env:
+          PRESET: ${{ matrix.compiler }}-debug
         run: |
           set -euo pipefail
-          preset="${{ matrix.compiler }}-release"
+          if [[ "$FULL_SUITE" == true ]]; then
+            cmake --preset "$PRESET" -DVCPKG_OVERLAY_PORTS="${VCPKG_OVERLAY_PORTS}" -DUARCH_BUILD_BENCHES=ON -DUARCH_BUILD_EXAMPLES=ON
+          else
+            cmake --preset "$PRESET" -DVCPKG_OVERLAY_PORTS="${VCPKG_OVERLAY_PORTS}" -DUARCH_BUILD_BENCHES=OFF -DUARCH_BUILD_EXAMPLES=OFF
+          fi
+          cmake --build --preset "$PRESET" --parallel 5
+          if [[ "$FULL_SUITE" == true ]]; then
+            ctest --preset "$PRESET" --output-on-failure --no-tests=error -j 2
+          elif [[ "$PRESET" == clang-glibc-debug ]]; then
+            ctest --preset clang-glibc-debug --output-on-failure --no-tests=error -j 2 -LE '^compile_fail$' -E '^(uarch_verify_all|uarch_verify_test|abi_cross_test|.*_bench)$'
+          fi
+      - name: CLI tests and lint
+        if: matrix.compiler == 'clang-glibc'
+        run: |
+          uv run --project scripts/cli --group dev --frozen pytest -q scripts/cli/tests
+          uv run --project scripts/cli --group dev --frozen ruff check scripts/cli
+          ./do build --list --preset clang-glibc-debug
+      - name: Check formatting
+        if: matrix.compiler == 'clang-glibc'
+        shell: bash
+        env:
+          COMPARE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$FULL_SUITE" == true ]]; then
+            ./do format --check
+          else
+            git update-ref refs/remotes/origin/main "${COMPARE_BASE:-HEAD^}"
+            ./do format --check --incremental
+          fi
+      - name: Install clang-tidy 23
+        if: needs.classify.outputs.full_suite == 'true' && matrix.compiler == 'clang-glibc' && runner.environment != 'self-hosted'
+        run: |
+          set -euo pipefail
+          codename="$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")"
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/apt-llvm-org.gpg
+          echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.gpg] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy-23
+      - name: Tidy all sources
+        if: needs.classify.outputs.full_suite == 'true' && matrix.compiler == 'clang-glibc'
+        env:
+          UARCH_CLANG_TIDY_BIN: clang-tidy-23
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/clang-glibc-debug/tmp
+          cmake --preset clang-glibc-debug -DVCPKG_OVERLAY_PORTS="${VCPKG_OVERLAY_PORTS}"
+          ./do tidy --preset clang-glibc-debug --all -j 2
+      - name: Verify
+        if: needs.classify.outputs.full_suite == 'true'
+        run: ./do verify all --preset "${{ matrix.compiler }}-debug" --all -j 5
+      - name: Install and consume
+        if: needs.classify.outputs.full_suite == 'true'
+        run: |
+          set -euo pipefail
+          preset="${{ matrix.compiler }}-debug"
           prefix="${RUNNER_TEMP}/uarch-prefix"
           cmake --install "build/${preset}" --prefix "${prefix}"
           consumer="${RUNNER_TEMP}/consumer"
@@ -165,12 +286,14 @@ jobs:
           cmake -S "${consumer}" -B "${consumer}/build" -G Ninja \
             -DCMAKE_CXX_COMPILER="${compiler}" \
             -DCMAKE_PREFIX_PATH="${prefix}" \
-            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_BUILD_TYPE=Debug
           cmake --build "${consumer}/build"
           "${consumer}/build/consumer"
           "${consumer}/build/freestanding_consumer"
 
   sanitizers:
+    needs: classify
+    if: needs.classify.outputs.full_suite == 'true'
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
@@ -178,8 +301,13 @@ jobs:
         compiler: [clang-glibc, gcc-glibc]
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
         if: runner.environment != 'self-hosted'
+        with:
+          enable-cache: true
+          cache-dependency-glob: scripts/cli/uv.lock
       - name: Install build tools
         if: runner.environment != 'self-hosted'
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build xz-utils curl ccache zip unzip pkg-config
@@ -188,9 +316,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/toolchain
-          key: uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
+          key: uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}-${{ matrix.compiler }}
           restore-keys: |
-            uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}
+            uarch-toolchain-v0.0.1-r2-ubuntu22-${{ runner.os }}-
       - name: Cache vcpkg checkout
         if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
@@ -210,10 +338,17 @@ jobs:
               *" ${sdk} "*) continue ;;
             esac
             seen="${seen} ${sdk}"
-            cmake -S . -B "${{ runner.temp }}/provision-${sdk}" -G Ninja \
+            cmake -S . -B "${{ github.workspace }}/build/provision-${sdk}" -G Ninja \
               -DUARCH_TOOLCHAIN_NAME="${sdk}" \
               -DUARCH_BUILD_TESTS=OFF -DUARCH_BUILD_EXAMPLES=OFF -DUARCH_BUILD_TOOLS=OFF \
-              -DUARCH_BUILD_BENCHES=OFF -DCMAKE_BUILD_TYPE=Release
+              -DUARCH_BUILD_BENCHES=OFF -DCMAKE_BUILD_TYPE=Debug
           done
       - name: Sanitizer tests
-        run: ./uarch test --dev -c ${{ matrix.compiler }}
+        shell: bash
+        env:
+          PRESET: ${{ matrix.compiler }}-asan-ubsan
+        run: |
+          set -euo pipefail
+          mkdir -p "build/$PRESET/tmp"
+          cmake --preset "$PRESET" -DVCPKG_OVERLAY_PORTS="${VCPKG_OVERLAY_PORTS}"
+          ./do test --preset "$PRESET" --all -j 5
