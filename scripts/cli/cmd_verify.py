@@ -1,70 +1,94 @@
-"""Invoke the slice-owned uarch_verify executable when it is available."""
+"""Dispatch explicit verification selections to repository policy."""
+
+from dataclasses import asdict
+from typing import Annotated
 
 import typer
 
-from .cmd_bench import find_binary
-from .cmd_build import build_targets, ensure_configured
-from .preset import resolve_preset
-from .utils import list_ninja_targets
+from .cmd_build import _ensure_configured
+from .engine_contract import VerifyGateResult, VerifyRequest, load_repo_spec
+from .preset import (
+    _COMPILER,
+    _DEBUG,
+    _DEV,
+    _DPDK,
+    _FULL,
+    _PRESET,
+    _RELWITHDEBINFO,
+    _SANITIZER,
+    _resolve_mode,
+)
+from .utils import (
+    _BUILD_DIR,
+    _JOBS,
+    _TARGETS,
+    _VERBOSE,
+    PROJECT_ROOT,
+    get_build_concurrency,
+    parse_targets,
+)
 
 
 def verify_cmd(
     ctx: typer.Context,
-    gate: str = typer.Argument(
-        "all",
-        help="Gate: all, lint, abi-check, asm-check, mca-gate, size-report, pmu-gate, gem5-gate; aliases: abi, asm, mca, symbols, size, pmu, tma, gem5, o3",
-    ),
-    debug: bool = typer.Option(False, "-d", "--debug", help="Use the debug preset"),
-    dev: bool = typer.Option(
-        False, "-dev", "--dev", "--development", help="Use a development build with sanitizers"
-    ),
-    compiler: str = typer.Option(
-        "clang",
-        "-c",
-        "--compiler",
-        help="Compiler toolchain (clang, gcc, musl-clang, musl-gcc, clang-glibc, gcc-glibc, clang-musl, gcc-musl)",
-    ),
-    sanitizer: str = typer.Option(
-        "asan-ubsan", "-s", "--sanitizer", help="Sanitizer for --dev builds (asan-ubsan)"
-    ),
-    preset: str | None = typer.Option(
-        None,
-        "--preset",
-        help="Explicit CMake preset override (e.g. clang-glibc-release, gcc-glibc-release, clang-musl-release, gcc-musl-release)",
-    ),
-    gem5_probe: str | None = typer.Option(
-        None, "--gem5-probe", help="Comma-separated probe names (default: all)"
-    ),
-    gem5_cpu: str | None = typer.Option(None, "--gem5-cpu", help="Comma-separated parametric O3 profiles"),
-    verbose: bool = typer.Option(False, "-v", "--verbose", help="Show verbose command output"),
+    gate: str | None = typer.Argument(None),
+    extra_args: Annotated[list[str] | None, typer.Argument()] = None,
+    target: _TARGETS = None,
+    build_dir: _BUILD_DIR = None,
+    preset: _PRESET = None,
+    compiler: _COMPILER = None,
+    debug: _DEBUG = False,
+    dev: _DEV = False,
+    sanitizer: _SANITIZER = "asan-ubsan",
+    relwithdebinfo: _RELWITHDEBINFO = False,
+    full: _FULL = False,
+    dpdk: _DPDK = False,
+    parallel: _JOBS = None,
+    probe: Annotated[list[str] | None, typer.Option("--probe")] = None,
+    suite: str | None = typer.Option(None, "--suite"),
+    core: int = typer.Option(2, "--core", min=0),
+    no_build: bool = typer.Option(False, "--no-build"),
+    list_only: bool = typer.Option(False, "--list"),
+    all_targets: bool = typer.Option(False, "--all"),
+    verbose: _VERBOSE = False,
 ):
-    """Run a native verification gate using its canonical name or short alias."""
-    gates = {"all", "lint", "abi-check", "asm-check", "mca-gate", "size-report", "pmu-gate", "gem5-gate"}
-    aliases = {
-        "abi": "abi-check",
-        "asm": "asm-check",
-        "mca": "mca-gate",
-        "symbols": "size-report",
-        "size": "size-report",
-        "pmu": "pmu-gate",
-        "tma": "pmu-gate",
-        "gem5": "gem5-gate",
-        "o3": "gem5-gate",
-    }
-    gate = aliases.get(gate, gate)
-    if gate not in gates:
-        raise ValueError(f"Unknown verification gate; choose {', '.join(sorted(gates | aliases.keys()))}")
-    name = resolve_preset(debug, dev, compiler, sanitizer, preset=preset)
-    directory = ensure_configured(name, ctx.obj, components={"tools": True})
-    targets = dict(list_ninja_targets(directory))
-    if any(target not in targets for target in ["uarch_verify", "uarch_probes"]):
+    """Select a verification gate and explicit targets, probes, or a suite."""
+    targets = tuple(parse_targets(target))
+    probes = tuple(parse_targets(probe))
+    if gate is None or not any((targets, probes, suite, list_only, all_targets)):
         raise ValueError(
-            "uarch_verify/uarch_probes targets are not registered in this checkout; merge T8 first"
+            "Specify a verification gate and -t, --probe, --suite, --list, or --all"
         )
-    build_targets(directory, ctx.obj, ["uarch_probes", "uarch_verify"], verbose=verbose)
-    command = [find_binary(directory, "uarch_verify"), gate]
-    if gem5_probe is not None:
-        command.extend(["--gem5-probe", gem5_probe])
-    if gem5_cpu is not None:
-        command.extend(["--gem5-cpu", gem5_cpu])
-    ctx.obj.run_command(command)
+    if sum(map(bool, (targets, probes, suite, all_targets))) > 1:
+        raise ValueError("Choose one of -t, --probe, --suite, or --all")
+    spec = load_repo_spec()
+    if spec.verify_hook is None:
+        raise ValueError("This repository has no verification hook")
+    name = _resolve_mode(
+        spec, compiler, preset, debug, dev, sanitizer, relwithdebinfo, full, dpdk
+    )
+    directory = _ensure_configured(
+        name, ctx.obj, spec, build_dir=build_dir, no_build=no_build
+    )
+    result = spec.verify_hook(
+        VerifyRequest(
+            PROJECT_ROOT,
+            directory,
+            name,
+            gate,
+            targets=targets,
+            probes=probes,
+            suite=suite,
+            list_only=list_only,
+            all_targets=all_targets,
+            no_build=no_build,
+            core=core,
+            jobs=get_build_concurrency(spec, parallel),
+            extra_args=tuple(extra_args or ()),
+            verbose=verbose or ctx.obj.verbose,
+            out=ctx.obj,
+        )
+    )
+    if not isinstance(result, VerifyGateResult):
+        raise TypeError("Verification hook did not return a VerifyGateResult")
+    ctx.obj.info(f"Verification gate {result.gate}", **asdict(result))

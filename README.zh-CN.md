@@ -254,49 +254,49 @@ CMake 会从 `trunkszi/clang-cross`、`trunkszi/gnu-cross` 或 `trunkszi/musl-cr
 
 ### 统一构建 CLI
 
-安装 `uv` 后直接运行这个可执行 Bash 启动器。它在 `scripts/cli/` 下管理
-Python 3.12+ 以及 Typer/Rich/Invoke CLI 依赖。不带子命令的 `./uarch`
-等价于 `./uarch build`。
+安装 `uv` 后直接运行 `./do`。启动器在 `scripts/cli/` 下管理 Python 3.12 和
+CLI 依赖。兼容软链 `./uarch` 调用同一启动器。
 
 ```sh
-./uarch build
-./uarch test -c gcc
-./uarch bench --list
-./uarch bench -t soa_bench
-./uarch verify
-./uarch coverage --format html
-./uarch format --check
-./uarch tidy
-./uarch setup
-./uarch --format json build --list
+./do build -t uarch_detect -d
+./do test -t smoke_test -d -c gcc
+./do test -t smoke_test --preset clang-glibc-asan-ubsan
+./do bench --list
+./do bench -t soa_bench
+./do verify tier1 --all
+./do coverage -t smoke_test --report-format html
+./do format --check --incremental
+./do tidy --incremental
+./do setup
+./do --format json build --list
 ```
 
-build、test、bench、verify 和 tidy 支持 `-c clang|gcc|musl-clang|musl-gcc`、
-调试模式 `-d`、ASan/UBSan 模式 `-dev`，以及显式 CMake 预设 `--preset NAME`。
-Musl 开发模式会发出警告并使用对应的 glibc 消毒器预设。
-build/test/bench 使用 `-t NAME` 选择目标；各子命令的 `--help` 列出完整选项。
-`--format json` 是全局选项，放在子命令前。覆盖率报告需要 Clang 的
-`llvm-profdata` 和 `llvm-cov`；tidy 需要安装支持反射的 `clang-tidy`。
+build、test 和 bench 接受 `-t NAME` 选择目标。用 `-d` 选择 Debug，
+用 `-c clang|gcc|musl-clang|musl-gcc` 选择工具链，或用 `--preset NAME`
+指定 CMake 预设。消毒器预设为 `clang-glibc-asan-ubsan` 和
+`gcc-glibc-asan-ubsan`。Musl Debug 构建可使用 `--preset gcc-musl-debug`。
 
-完整名称 `clang-glibc`、`gcc-glibc`、`clang-musl` 和 `gcc-musl` 也可作为同一工具链的
-别名。`build --no-tests` 同时关闭测试和原生验证工具；`test` 会重新启用二者，
-包括已有缓存的构建目录。`test --no-build` 要求二者已启用。覆盖率使用独立插桩目录，
-关闭原生验证工具。tidy 默认跳过故意不合法的 compile-fail 源文件；显式传入源路径
-可以选择检查这些文件。
+全局选项 `--format json` 放在子命令前。覆盖率依赖 Clang 的 `llvm-profdata`
+和 `llvm-cov`。tidy 使用配置的 `clang-tidy`，默认跳过故意编译失败的源码，
+也可显式选择这些文件。
+
+日常 CI 构建 Clang glibc Debug 和 GCC musl Debug，并在 Clang 上运行核心测试。
+纯 Markdown 与纯 CLI 的拉取请求各走独立检查。每周和手动全量运行覆盖四套
+Debug 工具链、两套 glibc 消毒器预设和原生验证。
 
 ### 原生验证工具
 
-`./uarch verify` 启用 `UARCH_BUILD_TOOLS`，构建 `uarch_probes` 与
+`./do verify all --all` 启用 `UARCH_BUILD_TOOLS`，构建 `uarch_probes` 与
 `uarch_verify`，然后执行全部门禁。也可以直接使用 CMake：
 
 ```sh
 cmake --preset clang-glibc-release -DUARCH_BUILD_TOOLS=ON
 cmake --build --preset clang-glibc-release --target uarch_verify
-build/clang-glibc-release/uarch_verify all
+build/clang-glibc-release/src/tools/uarch_verify all
 ```
 
 原生工具支持以下规范门禁参数，并输出 JSON 报告。Python CLI 也支持表中的简写，
-例如 `./uarch verify abi` 或 `./uarch verify symbols`：
+例如 `./do verify abi --all` 或 `./do verify symbols --all`：
 
 | 检查 | `uarch_verify` 参数 | Python CLI 简写 |
 | --- | --- | --- |
@@ -315,7 +315,7 @@ MCA 默认逐探针建模 `znver4`、`znver5`、`sapphirerapids`，AArch64 默�
 参考模型严格执行预算，其他模型允许 25% 容差；报告吞吐、微操作数、分派宽度与瓶颈指标。
 这些是 [LLVM 调度模型预测](https://llvm.org/docs/CommandGuide/llvm-mca.html)，不代表真实硬件耗时。
 
-`./uarch verify pmu` 首先校验确定性探针校验和，再采集硬件周期、指令、分支、分支失误与可用停顿/原始事件。
+`./do verify pmu --all` 首先校验确定性探针校验和，再采集硬件周期、指令、分支、分支失误与可用停顿/原始事件。
 `UARCH_PMU_ITERATIONS` 设置每个探针的操作数（默认 `200000`）；直接指定
 `uarch_verify pmu-gate --pmu-iterations 500000` 可覆盖环境变量。
 采样会固定并恢复调用线程亲和性，各事件分别重放同一工作负载，计数包含循环及调用开销；
@@ -328,10 +328,10 @@ Frontend Bound、Backend Bound 估计与主导瓶颈。可用 Zen 原始事件�
 每次分支失误 16 周期的启发式模型。这些诊断估计并非厂商认证的 Top-Down 分解。
 无分支选择和位匹配探针要求 branch-misses/op 不超过 `0.005`。
 
-`./uarch verify gem5` 首先运行专用 `uarch_gem5_probe` 的十个必选标量探针（含 `delegate_dispatch`），将位置敏感校验和与宿主参考计算比较。
+`./do verify gem5 --all` 首先运行专用 `uarch_gem5_probe` 的十个必选标量探针（含 `delegate_dispatch`），将位置敏感校验和与宿主参考计算比较。
 客体程序不运行参考循环，不查询 CPU，不操作亲和性，也不链接宿主验证 CLI，只输出一行 `UARCH_GEM5` 结果。输入将字节 `(17*i)&255` 重复铺入 64 位字，周期为 256 次操作，SIMD 探针使用固定数组。
 门禁从 `PATH` 查找 `gem5.fast` / `gem5.opt`，或使用 `UARCH_GEM5_BIN`；未安装时在原生校验后报告 `NotRun`，
-显式指定无效路径则失败。`./uarch verify gem5 --gem5-probe delegate_dispatch` 可选择逗号分隔的探针名称；
+显式指定无效路径则失败。`./do verify gem5 --probe delegate_dispatch -- --gem5-cpu zen5-o3` 可选择逗号分隔的探针名称；
 省略时运行全部探针，未知名称直接失败。`UARCH_GEM5_CPU` 或 `--gem5-cpu` 可选择逗号分隔的参数化模型：
 
 | 参数化模型 | 启发来源别名 | 宽度 / ROB / IQ / LQ / SQ |
@@ -360,8 +360,8 @@ ROB/IQ/LQ/SQ 满事件仅作为独立压力指标。缺少重命名槽位统计�
 
 首次配置时，`UARCH_BUILD_TOOLS` 默认与测试开关一致；无需验证工具时可显式设置
 `-DUARCH_BUILD_TOOLS=OFF`。工具需要匹配的 LLVM 工具，以及已配置的 `clapp`
-头文件或 `UARCH_CLAPP_ARCHIVE` 指定的本地归档，不会自动下载这些依赖。
-缺少本地 clapp 时，配置会明确报错并提示安装方式。原生探针不继承覆盖率插桩。
+包。直接使用 CMake 时，可用 `UARCH_CLAPP_INCLUDE_DIR` 指向已配置的头文件目录。
+缺少头文件时配置会报错。原生探针不继承覆盖率插桩。
 指令及 MCA 检查按 ELF 符号的精确大小切片，ABI 检查结合 Clang IR 与当前编译器的
 值参数访问检查。异常表和异常运行时依赖会被拒绝，普通栈展开元数据则允许保留。
 无运行时框架的公共门面不依赖这个宿主验证组件。
@@ -369,13 +369,9 @@ ROB/IQ/LQ/SQ 满事件仅作为独立压力指标。缺少重命名槽位统计�
 ### 直接使用 CMake 预设
 
 ```sh
-set -eu
-for preset in clang-glibc-release gcc-glibc-release \
-              clang-glibc-asan-ubsan gcc-glibc-asan-ubsan; do
-  cmake --preset "$preset" -DUARCH_BUILD_BENCHES=ON
-  cmake --build --preset "$preset"
-  ctest --preset "$preset"
-done
+cmake --preset clang-glibc-release
+cmake --build --preset clang-glibc-release --target smoke_test uarch_detect
+ctest --preset clang-glibc-release -R '^smoke_test$' --output-on-failure --no-tests=error
 ```
 
 测试包含运行期差分、常量求值和编译失败契约。ISA 执行测试按 CPU 特性及 OS 状态

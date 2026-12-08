@@ -296,53 +296,53 @@ links `uarch::uarch` and therefore `uarch::detect`.
 
 ### Unified build CLI
 
-Install `uv` and run the executable Bash launcher directly. It manages Python
-3.12+ and the Typer/Rich/Invoke CLI dependencies under `scripts/cli/`.
-Bare `./uarch` is equivalent to `./uarch build`.
+Install `uv` and run `./do` directly. The launcher manages Python 3.12 and
+the CLI dependencies under `scripts/cli/`. The `./uarch` compatibility
+symlink invokes the same launcher.
 
 ```sh
-./uarch build
-./uarch test -c gcc
-./uarch bench --list
-./uarch bench -t soa_bench
-./uarch verify
-./uarch coverage --format html
-./uarch format --check
-./uarch tidy
-./uarch setup
-./uarch --format json build --list
+./do build -t uarch_detect -d
+./do test -t smoke_test -d -c gcc
+./do test -t smoke_test --preset clang-glibc-asan-ubsan
+./do bench --list
+./do bench -t soa_bench
+./do verify tier1 --all
+./do coverage -t smoke_test --report-format html
+./do format --check --incremental
+./do tidy --incremental
+./do setup
+./do --format json build --list
 ```
 
-Build, test, bench, verify and tidy accept `-c clang|gcc|musl-clang|musl-gcc`,
-`-d` for debug, `-dev` for ASan/UBSan, and `--preset NAME` for an explicit
-CMake preset. Musl development builds use the corresponding glibc sanitizer
-preset with a warning. Build/test/bench use `-t NAME` to select a target;
-`--help` lists each command's options. `--format json` is a global option placed
-before the subcommand. Coverage requires Clang's `llvm-profdata` and `llvm-cov`;
-tidy requires an installed reflection-capable `clang-tidy`.
+Build, test and bench accept `-t NAME` for named targets. Use `-d` for Debug,
+`-c clang|gcc|musl-clang|musl-gcc` to select a toolchain, or `--preset NAME`
+for an explicit CMake preset. The supported sanitizer presets are
+`clang-glibc-asan-ubsan` and `gcc-glibc-asan-ubsan`. Use
+`--preset gcc-musl-debug` for a Musl Debug build.
 
-The full compiler spellings `clang-glibc`, `gcc-glibc`, `clang-musl`, and
-`gcc-musl` are aliases for those same toolchains. `build --no-tests` disables
-both tests and native verifier tools; `test` enables both again, including in a
-previously configured tree. `test --no-build` requires both components already
-enabled. Coverage uses a separate instrumented tree with native tools disabled.
-Default tidy analysis excludes intentional compile-fail sources; explicit source
-paths can opt into checking them.
+Place the global `--format json` option before the subcommand. Coverage
+requires Clang's `llvm-profdata` and `llvm-cov`. Tidy uses the configured
+`clang-tidy` and skips intentional compile-fail sources unless explicitly selected.
+
+Routine CI builds Clang glibc Debug and GCC musl Debug, then runs the core
+test selection on Clang. Markdown-only and CLI-only pull requests use
+dedicated checks. The weekly and manual full runs cover all four Debug
+toolchains, both glibc sanitizer presets, and the native audits.
 
 ### Native verification tool
 
-`./uarch verify` enables `UARCH_BUILD_TOOLS`, builds `uarch_probes` and
+`./do verify all --all` enables `UARCH_BUILD_TOOLS`, builds `uarch_probes` and
 `uarch_verify`, then executes all gates. For direct CMake use:
 
 ```sh
 cmake --preset clang-glibc-release -DUARCH_BUILD_TOOLS=ON
 cmake --build --preset clang-glibc-release --target uarch_verify
-build/clang-glibc-release/uarch_verify all
+build/clang-glibc-release/src/tools/uarch_verify all
 ```
 
 The executable supports the canonical gate names below and emits a JSON report.
 The Python CLI also accepts the listed short aliases, for example
-`./uarch verify abi` or `./uarch verify symbols`:
+`./do verify abi --all` or `./do verify symbols --all`:
 
 | Check | `uarch_verify` argument | Python CLI short alias |
 | --- | --- | --- |
@@ -365,7 +365,7 @@ Block RThroughput, micro-ops, dispatch width, and bottleneck indicators. These a
 [LLVM scheduling-model predictions](https://llvm.org/docs/CommandGuide/llvm-mca.html),
 not elapsed hardware latency.
 
-`./uarch verify pmu` checks deterministic probe checksums before collecting Linux
+`./do verify pmu --all` checks deterministic probe checksums before collecting Linux
 hardware cycles, instructions, branches, branch misses, and available stall/raw
 counters. `UARCH_PMU_ITERATIONS` controls operations per probe (default `200000`);
 `uarch_verify pmu-gate --pmu-iterations 500000` overrides it. Sampling pins and
@@ -383,7 +383,7 @@ instructions, stall cycles, and a 16-cycle branch-miss heuristic. These normaliz
 estimates are diagnostic indicators, not a vendor-certified Top-Down breakdown.
 Branchless flow/bit-match probes enforce at most `0.005` branch misses/op.
 
-`./uarch verify gem5` first runs ten mandatory scalar probes including `delegate_dispatch` in the dedicated
+`./do verify gem5 --all` first runs ten mandatory scalar probes including `delegate_dispatch` in the dedicated
 `uarch_gem5_probe` guest and checks their position-sensitive checksums against a
 host oracle. The guest contains no oracle, CPU detector, affinity management, or
 host verification CLI. It parses only a probe name and iteration count, and
@@ -394,7 +394,7 @@ across a 64-bit word, with a 256-operation period; SIMD probes use fixed arrays.
 The gate locates `gem5.fast` or `gem5.opt` on `PATH`, or uses `UARCH_GEM5_BIN`.
 A missing simulator produces `NotRun` after native checksum checks; an invalid
 explicit binary path fails. `UARCH_GEM5_CPU` (or native `--gem5-cpu`) selects
-comma-separated profiles. `./uarch verify gem5 --gem5-probe delegate_dispatch`
+comma-separated profiles. `./do verify gem5 --probe delegate_dispatch -- --gem5-cpu zen5-o3`
 selects comma-separated probe names; omission runs all probes, and unknown names fail:
 
 | Parametric profile | Inspired-by aliases | Width / ROB / IQ / LQ / SQ |
@@ -436,10 +436,9 @@ probes are reported per probe as `Unsupported`; scalar gather stays mandatory; a
 
 `UARCH_BUILD_TOOLS` defaults to the tests setting when first configured; disable
 it explicitly with `-DUARCH_BUILD_TOOLS=OFF` for a build without verifier tools.
-The tool requires matching LLVM utilities and configured `clapp` headers (or the
-local archive specified by `UARCH_CLAPP_ARCHIVE`). It does not download them.
-Missing local clapp inputs produce a configuration error with installation
-instructions. Native probes remain free of coverage instrumentation. Opcode and
+The tool requires matching LLVM utilities and a configured `clapp` package.
+For a direct CMake build, `UARCH_CLAPP_INCLUDE_DIR` can point to an existing
+configured header tree. Configuration fails if these headers are missing. Native probes remain free of coverage instrumentation. Opcode and
 MCA checks use exact ELF symbol extents, and ABI checking combines Clang IR with
 active-compiler value-parameter checks. Exception tables and exception-runtime
 references are rejected; ordinary unwind metadata is allowed.
@@ -448,13 +447,9 @@ The runtime-free facade does not require this hosted verification component.
 ### Direct CMake presets
 
 ```sh
-set -eu
-for preset in clang-glibc-release gcc-glibc-release \
-              clang-glibc-asan-ubsan gcc-glibc-asan-ubsan; do
-  cmake --preset "$preset" -DUARCH_BUILD_BENCHES=ON
-  cmake --build --preset "$preset"
-  ctest --preset "$preset"
-done
+cmake --preset clang-glibc-release
+cmake --build --preset clang-glibc-release --target smoke_test uarch_detect
+ctest --preset clang-glibc-release -R '^smoke_test$' --output-on-failure --no-tests=error
 ```
 
 Tests include runtime differential checks, constant evaluation, and negative
