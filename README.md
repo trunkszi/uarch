@@ -224,7 +224,9 @@ erase, assign, and append modifiers. Capacity and bounds violations call
 `std::abort()` because the library is built with `-fno-exceptions`. Fallible
 `try_emplace_back`, `try_push_back`, `try_append_range`, and `try_resize` provide
 bounded failure handling. `try_resize` leaves the vector unchanged if the requested
-size exceeds capacity; `unchecked_*` is the proven-capacity path.
+size exceeds capacity. Unchecked insertion requires available capacity.
+`try_pop_back` returns false on an empty vector.
+`unchecked_pop_back` requires a nonempty vector.
 `container::freestanding::inplace_vector<T, N>` owns its inline storage
 privately and exposes fallible or unchecked mutation. A zero capacity
 rejects insertion through the fallible API.

@@ -267,7 +267,40 @@ static_assert(FreestandingAndFacade());
 static void Check(bool condition) {
   if (!condition) std::abort();
 }
+
+template <template <class, std::size_t> class Vector>
+constexpr bool PopOperations() {
+  Vector<Tracked, 0> zero;
+  Vector<int, 2> values;
+  if (zero.try_pop_back() || values.try_pop_back()) return false;
+  values.unchecked_emplace_back(3);
+  values.unchecked_emplace_back(7);
+  if (!values.try_pop_back() || values.size() != 1 || *values.data() != 3) return false;
+  values.unchecked_pop_back();
+  return values.empty() && !values.try_pop_back();
+}
+static_assert(PopOperations<inplace_vector>());
+static_assert(PopOperations<uarch::container::freestanding::inplace_vector>());
+
+template <template <class, std::size_t> class Vector>
+void CheckPopDestruction() {
+  Check(PopOperations<Vector>());
+  const auto destroyed = Tracked::destructions;
+  const auto live = Tracked::live;
+  Vector<Tracked, 2> values;
+  Check(!values.try_pop_back() && Tracked::destructions == destroyed);
+  values.unchecked_emplace_back(3);
+  values.unchecked_emplace_back(7);
+  Check(values.try_pop_back() && values.size() == 1 && values.data()->value == 3);
+  Check(Tracked::destructions == destroyed + 1 && Tracked::live == live + 1);
+  values.unchecked_pop_back();
+  Check(values.empty() && !values.try_pop_back());
+  Check(Tracked::destructions == destroyed + 2 && Tracked::live == live);
+}
+
 void ExtendedRuntime() {
+  CheckPopDestruction<inplace_vector>();
+  CheckPopDestruction<uarch::container::freestanding::inplace_vector>();
   {
     inplace_vector<Tracked, 16> values;
     values.emplace_back(1);
