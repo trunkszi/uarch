@@ -188,7 +188,8 @@ SIMD 掩码的 `to_bitmask()` 将第零个元素映射到最低位，在支持�
 erase、assign、append 等修改操作。容量与越界违反调用 `std::abort()`，因为库以
 `-fno-exceptions` 构建。`try_emplace_back`、`try_push_back`、`try_append_range` 与
 `try_resize` 提供有界失败处理；`try_resize` 在请求大小超出容量时保持向量不变。
-`unchecked_*` 是已证明容量的路径。
+无检查插入要求容量未满。`try_pop_back` 在向量为空时返回 false。
+`unchecked_pop_back` 要求向量非空。
 `container::freestanding::inplace_vector<T, N>` 私有组合内联存储，
 通过 `try_*` 或 `unchecked_*` 修改元素。容量为零时，可失败的插入操作返回失败。
 

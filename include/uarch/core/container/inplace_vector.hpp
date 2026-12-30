@@ -1,4 +1,4 @@
-/** @file @brief Inline fixed-capacity sequences with checked, fallible and unchecked insertion. */
+/** @file @brief Inline fixed-capacity sequences with checked, fallible and unchecked mutation. */
 #pragma once
 
 #include <algorithm>
@@ -247,7 +247,7 @@ class inplace_vector : private detail::storage_for<T, N> {
     requires std::default_initializable<T>
   {
     if (count > N) return false;
-    while (size() > count) pop_back();
+    while (size() > count) unchecked_pop_back();
     while (size() < count) unchecked_emplace_back();
     return true;
   }
@@ -256,7 +256,7 @@ class inplace_vector : private detail::storage_for<T, N> {
   {
     if (count > N) return false;
     if (count <= size()) {
-      while (size() > count) pop_back();
+      while (size() > count) unchecked_pop_back();
       return true;
     }
     // Preserve an aliased source across construction of new elements.
@@ -349,12 +349,25 @@ class inplace_vector : private detail::storage_for<T, N> {
   constexpr void append_range(R&& range) noexcept {
     for (auto&& value : range) emplace_back(std::forward<decltype(value)>(value));
   }
+  [[nodiscard, gnu::always_inline]] constexpr bool try_pop_back() noexcept {
+    if constexpr (N == 0) return false;
+    if (empty()) return false;
+    unchecked_pop_back();
+    return true;
+  }
+  [[gnu::always_inline]] constexpr void unchecked_pop_back() noexcept {
+    if constexpr (N == 0) {
+      std::unreachable();
+    } else {
+      const auto count = size();
+      [[assume(count > 0)]];
+      if constexpr (!std::is_trivially_destructible_v<T>) std::destroy_at(data() + count - 1);
+      this->set_storage_size(count - 1);
+    }
+  }
   [[gnu::always_inline]] constexpr void pop_back() noexcept {
     if (empty()) std::abort();
-    if constexpr (N > 0) {
-      if constexpr (!std::is_trivially_destructible_v<T>) std::destroy_at(data() + size() - 1);
-      this->set_storage_size(size() - 1);
-    }
+    unchecked_pop_back();
   }
   [[gnu::always_inline]] constexpr void clear() noexcept {
     if constexpr (N > 0) {
@@ -590,6 +603,8 @@ class inplace_vector {
   constexpr std::ranges::borrowed_iterator_t<R> try_append_range(R&& range) noexcept {
     return values_.try_append_range(std::forward<R>(range));
   }
+  [[nodiscard, gnu::always_inline]] constexpr bool try_pop_back() noexcept { return values_.try_pop_back(); }
+  [[gnu::always_inline]] constexpr void unchecked_pop_back() noexcept { values_.unchecked_pop_back(); }
   constexpr void clear() noexcept { values_.clear(); }
   constexpr void swap(inplace_vector& other) noexcept { values_.swap(other.values_); }
   friend constexpr void swap(inplace_vector& a, inplace_vector& b) noexcept { a.swap(b); }
@@ -598,6 +613,9 @@ class inplace_vector {
   template <class... Args>
   void push_back(Args&&...) =
       delete ("unbounded operation is banned in freestanding mode; use try_push_back or unchecked_push_back");
+  template <class... Args>
+  void pop_back(Args&&...) =
+      delete ("unbounded operation is banned in freestanding mode; use try_pop_back or unchecked_pop_back");
 };
 }  // namespace freestanding
 }  // namespace uarch::container
