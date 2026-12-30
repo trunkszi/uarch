@@ -1,4 +1,5 @@
 #include <cctype>
+#include <charconv>
 #include <regex>
 #include <set>
 
@@ -39,25 +40,56 @@ bool check_signature(std::string_view signature, probes::AbiRule rule) {
       ++i;
   }
   const bool memory = pointer || signature.find("byval(") != std::string_view::npos;
-  if (rule == probes::AbiRule::MemoryControl) return memory;
-  if (rule == probes::AbiRule::GprCallback)
-    return signature.find("byval(") == std::string_view::npos && signature.find("sret(") == std::string_view::npos &&
-           signature.find("dead_on_unwind") == std::string_view::npos && signature.find("x86_fp80") == std::string_view::npos;
-  if (rule == probes::AbiRule::Registers)
-    return !memory && signature.find("sret(") == std::string_view::npos &&
-           signature.find("dead_on_unwind") == std::string_view::npos && signature.find("x86_fp80") == std::string_view::npos;
-  return true;
+  const bool direct = !signature.contains("byval(") && !signature.contains("sret(") && !signature.contains("dead_on_unwind") &&
+                      !signature.contains("x86_fp80");
+  switch (rule) {
+    case probes::AbiRule::None:
+      return true;
+    case probes::AbiRule::MemoryControl:
+      return memory;
+    case probes::AbiRule::GprCallback:
+      return direct;
+    case probes::AbiRule::Registers:
+      return direct && !pointer;
+  }
+  return false;
+}
+bool check_branch_weight(std::string_view ir, std::string_view symbol, probes::BranchWeight weight) {
+  const auto signature = ir_signature(ir, symbol);
+  if (signature.empty()) return false;
+  const auto start = ir.find(signature);
+  const auto end = ir.find("\n}", start);
+  if (end == std::string_view::npos) return false;
+  const std::string body(ir.substr(start, end - start));
+  std::smatch branch;
+  if (!std::regex_search(body, branch, std::regex(R"(\bbr i1 [^\n]*!prof !([0-9]+)\b)"))) return false;
+  // Metadata numbers are local to one LLVM module.
+  const std::regex metadata("\n!" + branch[1].str() +
+                            R"( = !\{!"branch_weights", (?:!"expected", )?i32 ([0-9]+), i32 ([0-9]+)\})");
+  std::cmatch match;
+  if (!std::regex_search(ir.begin(), ir.end(), match, metadata)) return false;
+  std::uint32_t hot{}, cold{};
+  if (std::from_chars(match[1].first, match[1].second, hot).ec != std::errc{} ||
+      std::from_chars(match[2].first, match[2].second, cold).ec != std::errc{})
+    return false;
+  return (weight == probes::BranchWeight::TrueHot && hot > cold) || (weight == probes::BranchWeight::FalseHot && cold > hot);
 }
 Result abi_gate(const Context& context) {
   if (context.objects.empty()) return {"abi-check", Status::Fail, "no native probe objects"};
   std::set<std::string> native_seen;
   std::string ir;
-  for (auto file : {"layout_probes.cc", "arithmetic_probes.cc", "bits_probes.cc", "flow_probes.cc"}) {
+  for (auto file : {"layout_probes.cc", "arithmetic_probes.cc", "bits_probes.cc", "flow_probes.cc", "mem_probes.cc",
+                    "arch_probes.cc", "simd_probes.cc"}) {
     auto result =
         command({(context.tools / "clang++").string(), "-std=c++26", "-freflection-latest", "-stdlib=libc++", "-fno-exceptions",
                  "-fno-rtti", "-O3", "-fno-lto", "-S", "-emit-llvm", "-I" + (context.root / "include").string(),
                  (context.root / "src/probes" / file).string(), "-o", "-"});
     if (!result.ok) return {"abi-check", Status::Fail, result.output};
+    if (std::string_view(file) == "flow_probes.cc")
+      for (const auto& gate : probes::gates)
+        if (gate.branch_weight != probes::BranchWeight::None &&
+            !check_branch_weight(result.output, gate.symbol, gate.branch_weight))
+          return {"abi-check", Status::Fail, "missing or inverted branch weights: " + std::string(gate.symbol)};
     ir += result.output;
   }
   std::string errors;
@@ -94,6 +126,7 @@ struct NuaFloatPair {[[no_unique_address]] Empty e;float a,b;};
   const std::string predictions = R"(
 #include <uarch/core/layout/abi_class.hpp>
 using namespace uarch::layout;
+static_assert(aapcs64_classify<Empty>()==AbiShape{AbiClass::Integer,AbiClass::None,1});
 static_assert(aapcs64_classify<RegisterPair>()==AbiShape{AbiClass::Integer,AbiClass::Integer,2});
 static_assert(aapcs64_classify<FloatPair>()==AbiShape{AbiClass::Sse,AbiClass::Sse,2});
 static_assert(aapcs64_classify<OverAlignedFloat>()==AbiShape{AbiClass::Integer,AbiClass::Integer,2});
@@ -106,6 +139,7 @@ static_assert(aapcs64_classify<NuaFloatPair>()==AbiShape{AbiClass::Sse,AbiClass:
               shapes + predictions);
   if (!predicted.ok) return {"abi-check", Status::Fail, "native AAPCS64 classifier checks failed: " + predicted.output};
   const std::string source = shapes + R"(
+extern "C" Empty aapcs_only_empty(Empty x){return x;}
 extern "C" RegisterPair aapcs_gpr(RegisterPair x){x.a+=1;return x;}
 extern "C" FloatPair aapcs_hfa(FloatPair x){x.a+=1;return x;}
 extern "C" OverAlignedFloat aapcs_over(OverAlignedFloat x){x.a+=1;return x;}
@@ -116,6 +150,9 @@ extern "C" NuaFloatPair aapcs_nua(NuaFloatPair x){x.a+=1;return x;}
                           "-fno-exceptions", "-fno-rtti", "-O3", "-S", "-emit-llvm", "-x", "c++", "-", "-o", "-"},
                          source);
   if (!foreign.ok) return {"abi-check", Status::Fail, "AAPCS64 compile failed: " + foreign.output};
+  const auto empty = ir_signature(foreign.output, "aapcs_only_empty");
+  if (!empty.contains("@aapcs_only_empty(i8") || !check_signature(empty, probes::AbiRule::Registers))
+    errors += "AAPCS64 Empty lowering disagrees with classifier: " + empty + '\n';
   const auto gpr = ir_signature(foreign.output, "aapcs_gpr"), hfa = ir_signature(foreign.output, "aapcs_hfa");
   if (gpr.find("[2 x i64]") == std::string::npos || hfa.find("[2 x double]") == std::string::npos ||
       !check_signature(gpr, probes::AbiRule::Registers) || !check_signature(hfa, probes::AbiRule::Registers))
@@ -131,6 +168,6 @@ extern "C" NuaFloatPair aapcs_nua(NuaFloatPair x){x.a+=1;return x;}
   }
   return {
       "abi-check", errors.empty() ? Status::Pass : Status::Fail,
-      errors.empty() ? "Clang IR plus active-compiler native ABI; AAPCS64 five-shape lowering and classifier agree" : errors};
+      errors.empty() ? "Clang IR plus active-compiler native ABI; AAPCS64 six-shape lowering and classifier agree" : errors};
 }
 }  // namespace uarch::verify

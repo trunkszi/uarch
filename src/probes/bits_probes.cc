@@ -12,7 +12,8 @@ extern "C" [[gnu::noinline]] bool bitword_high_matches(std::uint64_t raw) {
   return uarch::bits::BitPattern<Spec>{}.field_eq<^^Spec::high>(5).matches(uarch::bits::BitWord<Spec>::from_raw(raw));
 }
 #if defined(__x86_64__)
-extern "C" [[gnu::target("arch=x86-64-v3"), gnu::noinline]] std::uint32_t bit_ones_sum(std::uint64_t raw) {
+extern "C" [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+             gnu::noinline]] std::uint32_t bit_ones_sum(std::uint64_t raw) {
   std::uint32_t sum = 0;
   for (auto bit : raw | uarch::views::ones) sum += bit;
   return sum;

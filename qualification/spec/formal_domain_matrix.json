@@ -1,0 +1,82 @@
+{
+  "formal_fuzz_san": {
+    "tools": {"clang-glibc": "^clang version 21\\.", "gcc-glibc": "\\) 16\\.2\\.", "ccache": "^ccache version \\d"},
+    "parameters": {
+      "fuzz_rss_limit_mb": 1024,
+      "asan_options": "detect_container_overflow=1",
+      "x86_tiers": ["Scalar", "X86V3", "X86V3SlowPdep", "X86V4"],
+      "concurrent_entry_points": ["detect", "detect_with_evidence", "HostHardwareAudit::probe", "dispatch_kernel"]
+    },
+    "cases": {
+      "formal_fuzz_san.oracle_arithmetic_bits_simd": {
+        "random_inputs": {"quick": {"min": 1000000}, "full": {"min": 10000000}},
+        "x86_tiers": 4,
+        "mismatches": 0
+      },
+      "formal_fuzz_san.fuzz_host_parsers": {
+        "runs": {"quick": {"min": 1000}, "full": {"min": 10000}},
+        "seconds": {"quick": {"min": 8}, "full": {"min": 60}},
+        "crashes": 0
+      },
+      "formal_fuzz_san.fuzz_cpuid_policy": {
+        "runs": {"quick": {"min": 1000}, "full": {"min": 10000}},
+        "seconds": {"quick": {"min": 8}, "full": {"min": 60}},
+        "crashes": 0
+      },
+      "formal_fuzz_san.fuzz_fast_divisor": {
+        "runs": {"quick": {"min": 1000}, "full": {"min": 10000}},
+        "seconds": {"quick": {"min": 8}, "full": {"min": 60}},
+        "crashes": 0
+      },
+      "formal_fuzz_san.fuzz_bit_algebra": {
+        "runs": {"quick": {"min": 1000}, "full": {"min": 10000}},
+        "seconds": {"quick": {"min": 8}, "full": {"min": 60}},
+        "crashes": 0
+      },
+      "formal_fuzz_san.fuzz_container_text": {
+        "runs": {"quick": {"min": 1000}, "full": {"min": 10000}},
+        "seconds": {"quick": {"min": 8}, "full": {"min": 60}},
+        "crashes": 0
+      },
+      "formal_fuzz_san.san_clang_asan_ubsan": {"tests": {"min": 46}, "failures": 0, "sanitizer_reports": 0},
+      "formal_fuzz_san.san_gcc_asan_ubsan": {"tests": {"min": 46}, "failures": 0, "sanitizer_reports": 0},
+      "formal_fuzz_san.san_clang_tsan": {"threads": {"min": 2}, "entry_points": 4, "data_races": 0}
+    },
+    "negative_controls": {
+      "formal_fuzz_san.neg_oracle_or_ubsan_injected": {
+        "violation": "oracle_or_ubsan_defect_caught",
+        "metrics": {"baseline_accepted": 1, "mutants_rejected": {"min": 1}}
+      }
+    }
+  },
+  "domain_isa_matrix": {
+    "tools": {"clang-glibc": "^clang version 21\\.", "taskset": "util-linux", "ccache": "^ccache version \\d"},
+    "parameters": {
+      "evidence": ["DirectSingleton", "PerCpuCpuidDevice", "ProcCpuinfoCrossChecked", "UnverifiedFallback"],
+      "linux_flag_aliases": ["pni", "cx16", "abm", "3dnowprefetch", "nonstop_tsc"],
+      "downclocking_models": ["6:0x55", "6:0x6a", "6:0x6c", "6:0x7d", "6:0x7e", "6:0x8c", "6:0x8d", "6:0xa7"],
+      "environments": ["bare_metal", "hypervisor"],
+      "wide_policies": ["Max256", "Auto", "Allow512"],
+      "live_cpu_lists": ["0", "0,1"],
+      "aarch64_features": ["neon", "sve", "sve2"]
+    },
+    "cases": {
+      "domain_isa_matrix.cpuinfo_and_domain_fsm": {
+        "evidence_kinds": 4,
+        "flag_aliases": 5,
+        "rejected_records": {"min": 1},
+        "affinity_changes_rejected": {"min": 1},
+        "failures": 0
+      },
+      "domain_isa_matrix.wide_quirks_truth_table": {"downclocking_models": 8, "combinations": {"min": 48}, "mismatches": 0},
+      "domain_isa_matrix.live_host_affinity": {"domains": 2, "unverified_domains": 0, "failures": 0},
+      "domain_isa_matrix.aarch64_hwcap_policy": {"combinations": {"min": 8}, "mismatches": 0}
+    },
+    "negative_controls": {
+      "domain_isa_matrix.neg_unverified_domain_mint": {
+        "violation": "unverified_domain_rejected",
+        "metrics": {"baseline_accepted": 1, "mutants_rejected": {"min": 1}}
+      }
+    }
+  }
+}

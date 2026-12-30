@@ -18,8 +18,10 @@ class Tier;
 }
 namespace uarch::detect {
 struct DetectPolicy;
+struct DetectOutcome;
 enum class DetectError : std::uint8_t;
 [[nodiscard]] std::expected<arch::Tier, DetectError> detect(DetectPolicy) noexcept;
+[[nodiscard]] std::expected<DetectOutcome, DetectError> detect_with_evidence(DetectPolicy) noexcept;
 }  // namespace uarch::detect
 namespace uarch::arch {
 struct UncheckedTag {
@@ -113,23 +115,27 @@ class X86V3 final {
     return kernels::scalar::bit_scatter(v, m);
   }
 #if defined(__x86_64__)
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t bit_gather(std::uint64_t v,
-                                                                                            std::uint64_t m) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t bit_gather(std::uint64_t v, std::uint64_t m) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3::bit_gather(v, m);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t bit_scatter(std::uint64_t v,
-                                                                                             std::uint64_t m) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t
+  bit_scatter(std::uint64_t v, std::uint64_t m) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3::bit_scatter(v, m);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::int64_t masked_sum_lt_i64x4(
-      std::span<const std::int64_t, 4> k, std::span<const std::int64_t, 4> v, std::int64_t limit) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::int64_t
+  masked_sum_lt_i64x4(std::span<const std::int64_t, 4> k, std::span<const std::int64_t, 4> v,
+                      std::int64_t limit) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3::masked_sum_lt_i64x4(k, v, limit);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::optional<std::uint32_t> find_first_ge_i64x4(
-      std::span<const std::int64_t, 4> k, std::int64_t target) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::optional<std::uint32_t>
+  find_first_ge_i64x4(std::span<const std::int64_t, 4> k, std::int64_t target) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3::find_first_ge_i64x4(k, target);
   }
@@ -167,23 +173,27 @@ class X86V3SlowPdep final {
     return kernels::scalar::bit_scatter(v, m);
   }
 #if defined(__x86_64__)
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t bit_gather(std::uint64_t v,
-                                                                                            std::uint64_t m) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t bit_gather(std::uint64_t v, std::uint64_t m) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3_slow_pdep::bit_gather(v, m);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t bit_scatter(std::uint64_t v,
-                                                                                             std::uint64_t m) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t
+  bit_scatter(std::uint64_t v, std::uint64_t m) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3_slow_pdep::bit_scatter(v, m);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::int64_t masked_sum_lt_i64x4(
-      std::span<const std::int64_t, 4> k, std::span<const std::int64_t, 4> v, std::int64_t limit) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::int64_t
+  masked_sum_lt_i64x4(std::span<const std::int64_t, 4> k, std::span<const std::int64_t, 4> v,
+                      std::int64_t limit) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3_slow_pdep::masked_sum_lt_i64x4(k, v, limit);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::optional<std::uint32_t> find_first_ge_i64x4(
-      std::span<const std::int64_t, 4> k, std::int64_t target) const noexcept {
+  [[nodiscard, gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::optional<std::uint32_t>
+  find_first_ge_i64x4(std::span<const std::int64_t, 4> k, std::int64_t target) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v3_slow_pdep::find_first_ge_i64x4(k, target);
   }
@@ -221,23 +231,35 @@ class X86V4 final {
     return kernels::scalar::bit_scatter(v, m);
   }
 #if defined(__x86_64__)
-  [[nodiscard, gnu::target("arch=x86-64-v4"), gnu::always_inline]] std::uint64_t bit_gather(std::uint64_t v,
-                                                                                            std::uint64_t m) const noexcept {
+  [[nodiscard,
+    gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t bit_gather(std::uint64_t v, std::uint64_t m) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v4::bit_gather(v, m);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v4"), gnu::always_inline]] std::uint64_t bit_scatter(std::uint64_t v,
-                                                                                             std::uint64_t m) const noexcept {
+  [[nodiscard,
+    gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t
+  bit_scatter(std::uint64_t v, std::uint64_t m) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v4::bit_scatter(v, m);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v4"), gnu::always_inline]] std::int64_t masked_sum_lt_i64x4(
-      std::span<const std::int64_t, 4> k, std::span<const std::int64_t, 4> v, std::int64_t limit) const noexcept {
+  [[nodiscard,
+    gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::int64_t
+  masked_sum_lt_i64x4(std::span<const std::int64_t, 4> k, std::span<const std::int64_t, 4> v,
+                      std::int64_t limit) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v4::masked_sum_lt_i64x4(k, v, limit);
   }
-  [[nodiscard, gnu::target("arch=x86-64-v4"), gnu::always_inline]] std::optional<std::uint32_t> find_first_ge_i64x4(
-      std::span<const std::int64_t, 4> k, std::int64_t target) const noexcept {
+  [[nodiscard,
+    gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::optional<std::uint32_t>
+  find_first_ge_i64x4(std::span<const std::int64_t, 4> k, std::int64_t target) const noexcept {
     static_cast<void>(*this == *this);
     return kernels::x86_v4::find_first_ge_i64x4(k, target);
   }
@@ -310,6 +332,8 @@ constexpr To retag_unchecked(From, UncheckedTag = unchecked_tag) noexcept;
 namespace detail {
 class TokenFactory {
   friend class uarch::arch::Tier;
+  friend std::expected<uarch::detect::DetectOutcome, uarch::detect::DetectError> uarch::detect::detect_with_evidence(
+      uarch::detect::DetectPolicy) noexcept;
   template <Arch To, Arch From>
   friend constexpr To uarch::arch::retag_unchecked(From, UncheckedTag) noexcept;
   friend std::expected<uarch::arch::Tier, uarch::detect::DetectError> uarch::detect::detect(

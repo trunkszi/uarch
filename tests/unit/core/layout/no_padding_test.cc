@@ -78,3 +78,18 @@ static_assert(!uarch::layout::NoPadding<HasFp16>);
 static_assert(!uarch::layout::NoPadding<__bf16>);
 #endif
 int main() { return report.empty(); }
+
+struct Address {
+  const int* pointers[2];
+};
+struct HiddenBits {
+  unsigned : 0;
+  int value;
+};
+static_assert(!uarch::layout::NoPadding<HiddenBits>);
+static_assert(uarch::layout::NoPadding<Address>);
+static_assert(!uarch::layout::ZeroCopySafe<Address[2]>);
+static_assert(!uarch::layout::ZeroCopySafe<int Pair::*>);
+static_assert(uarch::layout::ZeroCopySafe<Pair[2]>);
+static_assert(uarch::layout::ZeroCopySafe<Shared>);
+static_assert(contains(uarch::layout::zero_copy_report<Address>(), "pointers"));

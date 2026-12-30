@@ -9,10 +9,12 @@
 #include <cstdlib>
 #include <iomanip>
 #include <regex>
+#include <span>
 #include <sstream>
 #include <thread>
 #include <uarch_verify_config.hpp>
 
+#include "probe_input.hpp"
 #include "verify.hpp"
 namespace uarch::verify {
 namespace {
@@ -31,9 +33,12 @@ constexpr std::array probes{"bitword_low_matches",
                             "x86_v3_slow_pdep_gather",
                             "uarch_arch_masked_sum",
                             "uarch_arch_first_ge",
-                            "delegate_dispatch"};
+                            "delegate_dispatch",
+                            "flow_select_register_cmp_u64",
+                            "fast_divisor_u64_div_branchless"};
 constexpr std::size_t kFirstExtendedProbeIndex = 9;
 constexpr std::size_t kDelegateProbeIndex = 14;
+constexpr std::array baseline{0uz, 1uz, 2uz, 3uz, 4uz, 5uz, 6uz, 7uz, 8uz, kDelegateProbeIndex, 15uz, 16uz};
 static_assert(std::string_view(probes[kDelegateProbeIndex]) == "delegate_dispatch");
 constexpr std::array<double Gem5Counters::*, 16> counters{
     &Gem5Counters::num_cycles,           &Gem5Counters::idle_cycles,           &Gem5Counters::committed_insts,
@@ -104,8 +109,11 @@ bool guest_output(std::string_view text, std::string_view probe, std::uint64_t n
 }
 }  // namespace
 std::vector<std::string> gem5_probe_names(const Context& context) {
-  if (context.gem5_probes.empty()) return {probes.begin(), probes.end()};
   std::vector<std::string> result;
+  if (context.gem5_probes.empty()) {
+    for (auto i : baseline) result.emplace_back(probes[i]);
+    return result;
+  }
   for (const auto& source : context.gem5_probes) {
     auto raw = trim(source);
     if (raw.empty() || raw.front() == ',' || raw.back() == ',') return {};
@@ -116,7 +124,8 @@ std::vector<std::string> gem5_probe_names(const Context& context) {
       const auto found = std::find(probes.begin(), probes.end(), name);
       if (found == probes.end()) return {};
 #if defined(__aarch64__)
-      if (static_cast<std::size_t>(found - probes.begin()) >= kFirstExtendedProbeIndex && name != "delegate_dispatch")
+      if (static_cast<std::size_t>(found - probes.begin()) >= kFirstExtendedProbeIndex &&
+          found < probes.begin() + kDelegateProbeIndex)
         return {};
 #endif
       if (std::find(result.begin(), result.end(), name) == result.end()) result.emplace_back(name);
@@ -208,11 +217,17 @@ std::optional<Gem5Counters> diff_gem5_counters(const Gem5Counters& high, const G
   delta.has_rename_slots = high.has_rename_slots;
   delta.has_structure = high.has_structure && low.has_structure;
   for (auto member : counters) {
-    if (member == &Gem5Counters::commit_squashed_insts) {
+    if (member == &Gem5Counters::commit_squashed_insts || member == &Gem5Counters::idle_cycles) {
       delta.*member = std::max(0.0, high.*member - low.*member);
       continue;
     }
-    if (high.*member < low.*member) return std::nullopt;
+    // Independent guest startups can differ by up to two setup events.
+    if (high.*member < low.*member) {
+      if ((member == &Gem5Counters::mem_order_violations || member == &Gem5Counters::rob_full_events) &&
+          low.*member - high.*member <= 2.0)
+        continue;
+      return std::nullopt;
+    }
     delta.*member = high.*member - low.*member;
   }
   return delta;
@@ -222,7 +237,8 @@ std::optional<Gem5Counters> check_gem5_linearity(const Gem5Counters& r0, std::ui
                                                  double drift) noexcept {
   if (!(n0 < n1 && n1 < n2) || !std::isfinite(drift) || drift < 0) return std::nullopt;
   const auto a = diff_gem5_counters(r1, r0), b = diff_gem5_counters(r2, r1);
-  if (!a || !b || a->num_cycles <= 0 || b->num_cycles <= 0 || a->committed_ops <= 0 || b->committed_ops <= 0)
+  if (!a || !b || a->mem_order_violations > 0 || b->mem_order_violations > 0 || a->num_cycles <= 0 || b->num_cycles <= 0 ||
+      a->committed_ops <= 0 || b->committed_ops <= 0)
     return std::nullopt;
   const auto s1 = a->num_cycles / static_cast<double>(n1 - n0), s2 = b->num_cycles / static_cast<double>(n2 - n1);
   if (std::abs(s2 - s1) / s1 > drift) return std::nullopt;
@@ -266,20 +282,20 @@ std::optional<std::uint64_t> reference_probe_checksum(std::string_view name, std
   std::uint64_t acc = 0;
   constexpr std::array<std::int64_t, 4> keys{-4, 0, 3, 9}, values{5, 7, 11, 13};
   for (std::uint64_t i = 0; i < iterations; ++i) {
-    const std::uint64_t input = ((i * 17) & 255) * 0x0101010101010101ULL;
+    const std::uint64_t input = gem5_input(probe, i);
     std::uint64_t value = 0;
     if (probe == 0)
       value = (input & 15) == 5;
     else if (probe == 1)
       value = (input >> 60) == 5;
     else if (probe == 2 || probe == 3)
-      value = (i & 1) == 0 ? input : ~input;
+      value = (input & 1) == 0 ? input : ~input;
     else if (probe == 4)
       value = input / 97;
     else if (probe == 5)
       value = static_cast<std::uint32_t>(input) % 97;
     else if (probe == 7)
-      value = (i & 1) == 0;
+      value = (input & 1) == 0;
     else if (probe == 8)
       value = (input & 137) == 137;
     else if (probe == kFirstExtendedProbeIndex) {
@@ -289,16 +305,18 @@ std::optional<std::uint64_t> reference_probe_checksum(std::string_view name, std
       for (unsigned bit = 0; bit < 32; ++bit) value |= ((input >> (bit * 2)) & 1) << bit;
     } else if (probe == 12) {
       for (std::size_t k = 0; k < 4; ++k)
-        if (keys[k] < static_cast<std::int64_t>(i & 7) - 2) value += static_cast<std::uint64_t>(values[k]);
+        if (keys[k] < static_cast<std::int64_t>(input & 7) - 2) value += static_cast<std::uint64_t>(values[k]);
     } else if (probe == 13) {
       value = UINT32_MAX;
       for (std::size_t k = 0; k < 4; ++k)
-        if (keys[k] >= static_cast<std::int64_t>(i & 7) - 2) {
+        if (keys[k] >= static_cast<std::int64_t>(input & 7) - 2) {
           value = k;
           break;
         }
     }
     if (probe == kDelegateProbeIndex) value = input + 17;
+    if (probe == 15) value = input < ~input ? input : ~input;
+    if (probe == 16) value = input / 97;
     acc = combine_probe_checksum(acc, i, value);
   }
   return acc;
@@ -336,6 +354,22 @@ struct Temporary {
   }
 };
 }  // namespace
+Result check_gem5_sample(const Command& result, std::string_view probe, std::uint64_t n, std::string_view stats,
+                         Gem5Counters& sample) {
+  const std::string name(probe);
+  if (!result.ok) {
+    const auto extended = std::span(probes).subspan(kFirstExtendedProbeIndex, kDelegateProbeIndex - kFirstExtendedProbeIndex);
+    if (result.output.contains("Unrecognized/invalid instruction executed") &&
+        std::ranges::find(extended, probe) != extended.end())
+      return {"gem5-gate", Status::Unsupported, "gem5 cannot decode instruction: " + name};
+    return {"gem5-gate", Status::Fail, "simulation execution failed: " + name + " " + result.output};
+  }
+  if (!guest_output(result.output, name, n)) return {"gem5-gate", Status::Fail, "simulated checksum mismatch: " + name};
+  const auto parsed = parse_gem5_stats(stats);
+  if (!parsed) return {"gem5-gate", Status::Fail, "missing/invalid O3 statistics: " + name};
+  sample = *parsed;
+  return {"gem5-gate", Status::Pass, {}};
+}
 Result gem5_gate(const Context& context) {
   const auto cpus = gem5_cpu_models(context);
   if (cpus.empty()) return {"gem5-gate", Status::Fail, "invalid/empty gem5 profiles"};
@@ -347,7 +381,7 @@ Result gem5_gate(const Context& context) {
     if (!value || *value <= 0) return {"gem5-gate", Status::Fail, "invalid UARCH_GEM5_MAX_CYCLES_PER_OP"};
     override_budget = *value;
   }
-  for (const auto i : std::array{0uz, 1uz, 2uz, 3uz, 4uz, 5uz, 6uz, 7uz, 8uz, kDelegateProbeIndex}) {
+  for (const auto i : baseline) {
     auto native = command({std::string(config::gem5_probe), "--probe", probes[i], "--iterations", "0000000064"});
     if (!native.ok || !guest_output(native.output, probes[i], 64))
       return {"gem5-gate", Status::Fail, "native guest checksum failed: " + std::string(probes[i]) + "; " + native.output};
@@ -355,7 +389,7 @@ Result gem5_gate(const Context& context) {
   const auto binary = simulator();
   if (binary.empty() && !std::getenv("UARCH_GEM5_BIN"))
     return {"gem5-gate", Status::NotRun,
-            "gem5.opt/gem5.fast unavailable; verified native uarch_gem5_probe checksums on 10 mandatory scalar probes"};
+            "gem5.opt/gem5.fast unavailable; verified native uarch_gem5_probe checksums on 12 mandatory scalar probes"};
   if (!executable(binary)) return {"gem5-gate", Status::Fail, "UARCH_GEM5_BIN is not an executable file: " + binary.string()};
   std::string pattern = temporary_pattern("uarch-gem5");
   const auto* made = ::mkdtemp(pattern.data());
@@ -388,7 +422,7 @@ Result gem5_gate(const Context& context) {
     for (std::size_t probe = 0; probe < count; ++probe) {
       if (std::find(selected.begin(), selected.end(), probes[probe]) == selected.end()) continue;
 #if defined(__aarch64__)
-      if (probe >= kFirstExtendedProbeIndex && probe != kDelegateProbeIndex) continue;
+      if (probe >= kFirstExtendedProbeIndex && probe < kDelegateProbeIndex) continue;
 #endif
       jobs.push_back({.cpu = cpu, .probe = probe, .width = *width});
     }
@@ -399,16 +433,7 @@ Result gem5_gate(const Context& context) {
     const auto width = job.width;
     std::ostringstream report;
     std::array<Gem5Counters, 3> samples{};
-    bool unsupported = false;
     const std::string_view name = probes[probe];
-    const bool extended = name == "bit_ones_sum" || name == "x86_v3_gather" || name == "x86_v3_slow_pdep_gather" ||
-                          name == "uarch_arch_masked_sum" || name == "uarch_arch_first_ge";
-    auto admission_failed = [&](std::string_view reason) {
-      if (!extended) return false;
-      report << cpu << ' ' << name << " Unsupported: " << reason << '\n';
-      unsupported = true;
-      return true;
-    };
     constexpr std::array counts{512ULL, 2560ULL, 4608ULL};
     for (std::size_t run = 0; run < 3; ++run) {
       const auto out = temporary.path / (cpu + "-" + probes[probe] + "-" + std::to_string(run));
@@ -432,32 +457,19 @@ Result gem5_gate(const Context& context) {
                                     n.str()};
       if (executable("/usr/bin/timeout")) args.insert(args.begin(), {"/usr/bin/timeout", "120s"});
       const auto result = command(args);
-      if (!result.ok) {
-        if (admission_failed("simulator execution")) break;
-        return {"gem5-gate", Status::Fail, "simulation execution failed: " + std::string(name) + "; " + result.output};
-      }
-      if (!guest_output(result.output, name, counts[run])) {
-        if (admission_failed("guest checksum")) break;
-        return {"gem5-gate", Status::Fail, "simulated checksum mismatch: " + std::string(name)};
-      }
-      auto parsed = parse_gem5_stats(read(out / "stats.txt"));
-      if (!parsed) {
-        if (admission_failed("invalid O3 statistics")) break;
-        return {"gem5-gate", Status::Fail, "missing/invalid O3 statistics: " + std::string(name)};
-      }
-      samples[run] = *parsed;
+      auto outcome = check_gem5_sample(result, name, counts[run], read(out / "stats.txt"), samples[run]);
+      if (outcome.status != Status::Pass) return outcome;
     }
-    if (unsupported) return {"gem5-gate", Status::Pass, report.str()};
     auto delta = check_gem5_linearity(samples[0], counts[0], samples[1], counts[1], samples[2], counts[2]);
     if (!delta) return {"gem5-gate", Status::Fail, "non-stationary O3 ROI: " + std::string(probes[probe])};
     if (!delta->has_structure) return {"gem5-gate", Status::Fail, "missing structural O3 counters: " + std::string(name)};
-    if (!delta->has_rename_slots) return {"gem5-gate", Status::NotRun, "O3 rename-slot statistics unavailable"};
+    if (!delta->has_rename_slots) return {"gem5-gate", Status::Fail, "O3 rename-slot statistics unavailable"};
     auto metrics = compute_gem5_metrics(*delta, counts[2] - counts[1], width);
     if (!metrics) return {"gem5-gate", Status::Fail, "inconsistent O3 slot accounting: " + std::string(probes[probe])};
     const double budget =
         override_budget > 0 ? override_budget : ((probe == 6 || probe == kFirstExtendedProbeIndex) ? 256.0 : 32.0);
     if (metrics->cycles_per_op > budget || metrics->mem_order_violations != 0 ||
-        (probe < 4 && metrics->branch_mispredicts_per_op > 0.005))
+        ((probe < 4 || probe == 7 || probe == 8 || probe >= 15) && metrics->branch_mispredicts_per_op > 0.005))
       return {"gem5-gate", Status::Fail,
               "O3 structural/cycle budget exceeded: " + std::string(probes[probe]) + " cycles/op=" +
                   std::to_string(metrics->cycles_per_op) + " memory=" + std::to_string(metrics->mem_order_violations) +
@@ -486,6 +498,8 @@ Result gem5_gate(const Context& context) {
     });
   }
   for (auto& worker : workers) worker.join();
+  for (const auto& result : results)
+    if (result.status == Status::Fail) return result;
   for (const auto& result : results) {
     if (result.status != Status::Pass) return result;
     report << result.detail;

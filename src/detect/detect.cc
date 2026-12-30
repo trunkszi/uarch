@@ -1,8 +1,6 @@
 #include <string>
 #include <uarch/detect/detect.hpp>
-#if defined(__linux__) && defined(__aarch64__)
-#include <sys/auxv.h>
-#endif
+#include <uarch/detect/hwcap.hpp>
 namespace uarch::detect {
 namespace {
 class DetectCategory final : public std::error_category {
@@ -42,32 +40,45 @@ std::error_code make_error_code(AuditError error) noexcept {
   static const AuditCategory category;
   return {static_cast<int>(error) + 1, category};
 }
-std::expected<arch::Tier, DetectError> detect(DetectPolicy policy) noexcept {
+std::expected<detail::DomainDecision, DetectError> detail::decide_x86_domain(
+    const std::expected<ExecutionDomain, AuditError>& domain, DetectPolicy policy) noexcept {
+  const bool strict = policy.domain == ExecutionDomainPolicy::RequireHomogeneous;
+  if (!domain || domain->sources.empty() || domain->sources.size() != domain->cpus.size() ||
+      domain->evidence == DomainEvidence::UnverifiedFallback) {
+    if (strict) return std::unexpected(DetectError::UnverifiedExecutionDomain);
+    return DomainDecision{tiers::TierId::Scalar, DomainEvidence::UnverifiedFallback};
+  }
+  if (strict) {
+    for (const auto& source : domain->sources)
+      if (!same_isa(domain->sources.front(), source)) return std::unexpected(DetectError::UnverifiedExecutionDomain);
+  }
+  return DomainDecision{classify_domain<Snapshot>(domain->sources, policy), domain->evidence};
+}
+std::expected<DetectOutcome, DetectError> detect_with_evidence(DetectPolicy policy) noexcept {
+  auto evidence = DomainEvidence::UnverifiedFallback;
   auto id = tiers::TierId::Scalar;
 #if defined(__x86_64__)
-  auto domain = execution_domain();
-  if (!domain) {
-    if (policy.domain == ExecutionDomainPolicy::RequireHomogeneous)
-      return std::unexpected(DetectError::UnverifiedExecutionDomain);
-  } else {
-    if (domain->sources.empty()) return std::unexpected(DetectError::UnverifiedExecutionDomain);
-    if (policy.domain == ExecutionDomainPolicy::RequireHomogeneous) {
-      for (const auto& source : domain->sources)
-        if (!same_isa(domain->sources.front(), source)) return std::unexpected(DetectError::UnverifiedExecutionDomain);
-    }
-    id = classify_domain<Snapshot>(domain->sources, policy);
-  }
+  auto decision = detail::decide_x86_domain(execution_domain(), policy);
+  if (!decision) return std::unexpected(decision.error());
+  evidence = decision->evidence;
+  id = decision->id;
 #elif defined(__linux__) && defined(__aarch64__)
-  if ((getauxval(AT_HWCAP) & (1UL << 1)) != 0)
+  if (hwcap::neon_supported()) {
+    evidence = DomainEvidence::LinuxHwcap;
     id = tiers::TierId::Aarch64Neon;
-  else if (policy.domain == ExecutionDomainPolicy::RequireHomogeneous)
+  } else if (policy.domain == ExecutionDomainPolicy::RequireHomogeneous)
     return std::unexpected(DetectError::UnverifiedExecutionDomain);
 #else
   if (policy.domain == ExecutionDomainPolicy::RequireHomogeneous)
     return std::unexpected(DetectError::UnverifiedExecutionDomain);
 #endif
   // Only complete real evidence can choose a non-scalar ID on this issuance path.
-  return arch::detail::TokenFactory::make_tier(id);
+  return DetectOutcome{arch::detail::TokenFactory::make_tier(id), evidence};
+}
+std::expected<arch::Tier, DetectError> detect(DetectPolicy policy) noexcept {
+  auto outcome = detect_with_evidence(policy);
+  if (!outcome) return std::unexpected(outcome.error());
+  return outcome->tier;
 }
 std::expected<arch::PrefetchWrite, DetectError> detect_prefetch_write() noexcept {
 #if defined(__x86_64__)

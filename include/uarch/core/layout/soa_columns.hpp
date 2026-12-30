@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <limits>
 #include <mdspan>
@@ -14,6 +15,43 @@ namespace uarch::layout {
 namespace detail {
 template <class Record, std::meta::info M>
 concept SoaMember = std::meta::is_nonstatic_data_member(M) && std::meta::parent_of(M) == ^^Record;
+template <class Record>
+consteval bool storable_members() {
+  static constexpr auto fields =
+      std::define_static_array(std::meta::nonstatic_data_members_of(^^Record, reflect::unchecked_context()));
+  template for (constexpr auto member : fields) {
+    using Field = [:std::meta::type_of(member):];
+    using Element = std::remove_all_extents_t<Field>;
+    if constexpr (!std::is_default_constructible_v<Element> || !std::is_copy_assignable_v<Element>) return false;
+  }
+  return true;
+}
+// Only the logical stride is padded. The columns themselves still own exactly N elements.
+struct ColumnLayout {
+  template <class E>
+  struct mapping {
+    using extents_type = E;
+    using index_type = typename E::index_type;
+    using size_type = typename E::size_type;
+    using rank_type = typename E::rank_type;
+    using layout_type = ColumnLayout;
+    static constexpr auto rows = E::static_extent(0), cols = E::static_extent(1);
+    static constexpr auto pitch = std::bit_ceil(rows);
+    static_assert(cols - 1 <= (std::numeric_limits<index_type>::max() - rows) / pitch);
+    static constexpr E shape{};
+    constexpr const E& extents() const noexcept { return shape; }
+    constexpr index_type required_span_size() const noexcept { return pitch * (cols - 1) + rows; }
+    constexpr index_type operator()(index_type r, index_type c) const noexcept { return r + c * pitch; }
+    constexpr index_type stride(rank_type i) const noexcept { return i == 0 ? 1 : pitch; }
+    static constexpr bool is_always_unique() noexcept { return true; }
+    static constexpr bool is_always_strided() noexcept { return true; }
+    static constexpr bool is_always_exhaustive() noexcept { return pitch == rows || cols == 1; }
+    constexpr bool is_unique() const noexcept { return true; }
+    constexpr bool is_strided() const noexcept { return true; }
+    constexpr bool is_exhaustive() const noexcept { return is_always_exhaustive(); }
+    constexpr bool operator==(const mapping&) const noexcept = default;
+  };
+};
 // Each column is a distinct array object; flattening the tuple with pointer arithmetic would be undefined.
 template <class T, std::size_t N, std::size_t K>
 struct ColumnAccessor {
@@ -26,7 +64,8 @@ struct ColumnAccessor {
   };
   constexpr reference access(data_handle_type p, std::size_t i) const noexcept {
     const auto linear = p.offset + i;
-    return p.columns[linear / N][linear % N];
+    constexpr auto pitch = std::bit_ceil(N);
+    return p.columns[linear >> std::countr_zero(pitch)][linear & (pitch - 1)];
   }
   constexpr data_handle_type offset(data_handle_type p, std::size_t i) const noexcept {
     p.offset += i;
@@ -43,6 +82,7 @@ constexpr void copy_member(T& dest, const T& src) noexcept {
 }  // namespace detail
 /// Owning, fixed-capacity columns. Spans and matrices borrow this object's storage.
 template <class Record, std::size_t N>
+  requires(std::is_class_v<Record> && detail::storable_members<Record>())
 class SoaColumns {
   static_assert(std::is_class_v<Record> && NoPadding<Record>, std::string_view("SoaColumns requires a padding-free record"));
   static_assert(N > 0, std::string_view("SoaColumns capacity must be positive"));
@@ -80,7 +120,7 @@ class SoaColumns {
     using Extents = std::extents<std::size_t, N, members.size()>;
     typename Accessor::data_handle_type handle{};
     template for (constexpr auto m : members) { handle.columns[index_of<m>()] = self.template column_data<m>(); }
-    return std::mdspan<T, Extents, std::layout_left, Accessor>(handle, typename std::layout_left::mapping<Extents>{});
+    return std::mdspan<T, Extents, detail::ColumnLayout, Accessor>(handle, typename detail::ColumnLayout::mapping<Extents>{});
   }
 
  public:

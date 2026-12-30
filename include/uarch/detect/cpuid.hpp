@@ -123,6 +123,11 @@ template <CpuidSource A, CpuidSource B>
   return {static_cast<std::uint16_t>(base + (base == 15 ? ((signature >> 20) & 255U) : 0)),
           static_cast<std::uint16_t>(((signature >> 4) & 15U) + ((base == 6 || base == 15) ? ((signature >> 12) & 240U) : 0))};
 }
+[[nodiscard]] constexpr std::optional<std::uint32_t> encode_family_model(std::uint32_t family, std::uint32_t model) noexcept {
+  if (family > 270 || model > 255 || (family != 6 && family < 15 && model > 15)) return std::nullopt;
+  auto base = std::min(family, 15U);
+  return ((family - base) << 20) | ((model & 240U) << 12) | (base << 8) | ((model & 15U) << 4);
+}
 template <CpuidSource S>
 [[nodiscard]] constexpr std::array<char, 12> vendor(const S& source) noexcept {
   const auto r = source.cpuid(0, 0);

@@ -23,3 +23,15 @@ extern "C" [[gnu::noinline]] std::uint64_t power_of_two_align(std::uint64_t n) {
 extern "C" [[gnu::noinline]] std::uint64_t saturating_add_u64(std::uint64_t a, std::uint64_t b) {
   return uarch::arithmetic::saturating_add(a, b);
 }
+extern "C" std::uint64_t fast_divisor_u64_div_branchless(uarch::arithmetic::FastDivisorU64 divisor, std::uint64_t n) {
+  return divisor.div_branchless(n);
+}
+extern "C" std::uint64_t fast_divisor_u64_rem_branchless(uarch::arithmetic::FastDivisorU64 divisor, std::uint64_t n) {
+  return divisor.rem_branchless(n);
+}
+extern "C" std::uint64_t fast_divisor_u64_div_rem_branchless(uarch::arithmetic::FastDivisorU64 divisor, std::uint64_t n,
+                                                             std::uint64_t* rem) {
+  auto [q, r] = divisor.div_rem_branchless(n);
+  *rem = r;
+  return q;
+}

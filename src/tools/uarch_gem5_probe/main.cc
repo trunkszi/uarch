@@ -5,6 +5,8 @@
 #include <uarch/core/arithmetic/fast_divisor_u64.hpp>
 #include <uarch/core/flow/delegate.hpp>
 #include <uarch/core/text.hpp>
+
+#include "../uarch_verify/probe_input.hpp"
 #if defined(__x86_64__)
 asm(".text\n.global _start\n.type _start,@function\n_start:\n"
     "xor %ebp,%ebp\nmov (%rsp),%rdi\nlea 8(%rsp),%rsi\nand $-16,%rsp\n"
@@ -26,64 +28,74 @@ long write_stdout(const char* data, std::size_t size) noexcept {
   return x0;
 }
 #endif
-extern "C" std::size_t strlen(const char* text)
+extern "C" void abort() noexcept {
+#if defined(__x86_64__)
+  asm volatile("syscall\nud2" : : "a"(231L), "D"(134L) : "rcx", "r11", "memory");
+#elif defined(__aarch64__)
+  asm volatile("mov x0,#134\nmov x8,#94\nsvc #0\nbrk #0" ::: "x0", "x8", "memory");
+#endif
+  __builtin_unreachable();
+}
+extern "C" std::size_t strlen(const char* s)
 #if defined(__GLIBC__)
     noexcept
 #endif
 {
   std::size_t n = 0;
-  while (text[n]) {
+  while (s[n]) {
     asm volatile("" ::: "memory");
     ++n;
   }
   return n;
 }
-extern "C" void* memcpy(void* dst, const void* src, std::size_t n)
+extern "C" void* memcpy(void* dest, const void* src, std::size_t n)
 #if defined(__GLIBC__)
     noexcept
 #endif
 {
-  auto* d = static_cast<unsigned char*>(dst);
+  auto* d = static_cast<unsigned char*>(dest);
   const auto* s = static_cast<const unsigned char*>(src);
   for (std::size_t i = 0; i < n; ++i) {
     asm volatile("" ::: "memory");
     d[i] = s[i];
   }
-  return dst;
+  return dest;
 }
-extern "C" void* memset(void* dst, int value, std::size_t n)
+extern "C" void* memset(void* s, int c, std::size_t n)
 #if defined(__GLIBC__)
     noexcept
 #endif
 {
-  auto* d = static_cast<unsigned char*>(dst);
+  auto* d = static_cast<unsigned char*>(s);
   for (std::size_t i = 0; i < n; ++i) {
     asm volatile("" ::: "memory");
-    d[i] = static_cast<unsigned char>(value);
+    d[i] = static_cast<unsigned char>(c);
   }
-  return dst;
+  return s;
 }
-extern "C" int memcmp(const void* a, const void* b, std::size_t n)
+extern "C" int memcmp(const void* s1, const void* s2, std::size_t n)
 #if defined(__GLIBC__)
     noexcept
 #endif
 {
-  const auto* x = static_cast<const unsigned char*>(a);
-  const auto* y = static_cast<const unsigned char*>(b);
+  const auto* x = static_cast<const unsigned char*>(s1);
+  const auto* y = static_cast<const unsigned char*>(s2);
   for (std::size_t i = 0; i < n; ++i) {
     asm volatile("" ::: "memory");
     if (x[i] != y[i]) return static_cast<int>(x[i]) - static_cast<int>(y[i]);
   }
   return 0;
 }
-extern "C" int bcmp(const void* a, const void* b, std::size_t n)
+extern "C" int bcmp(const void* s1, const void* s2, std::size_t n)
 #if defined(__GLIBC__)
     noexcept
 #endif
 {
-  return memcmp(a, b, n);
+  return memcmp(s1, s2, n);
 }
 extern "C" {
+std::uint64_t flow_select_register_cmp_u64(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
+std::uint64_t fast_divisor_u64_div_branchless(uarch::arithmetic::FastDivisorU64, std::uint64_t);
 bool text_eq16(uarch::text::FixedAscii<16>, uarch::text::FixedAscii<16>);
 bool bits_all_of3(std::uint64_t);
 bool bitword_low_matches(std::uint64_t);
@@ -115,7 +127,9 @@ constexpr std::array names{"bitword_low_matches",
                            "x86_v3_slow_pdep_gather",
                            "uarch_arch_masked_sum",
                            "uarch_arch_first_ge",
-                           "delegate_dispatch"};
+                           "delegate_dispatch",
+                           "flow_select_register_cmp_u64",
+                           "fast_divisor_u64_div_branchless"};
 constexpr std::uint64_t combine(std::uint64_t acc, std::uint64_t index, std::uint64_t value) noexcept {
   return acc * 0x9E3779B97F4A7C15ULL + (value ^ ((index + 1ULL) * 0xBF58476D1CE4E5B9ULL));
 }
@@ -132,19 +146,19 @@ std::uint64_t run(std::uint64_t n) noexcept {
   auto callback = uarch::flow::Callback<std::uint64_t(std::uint64_t)>::bind<&DelegateReceiver::apply>(receiver);
   std::uint64_t acc = 0;
   for (std::uint64_t i = 0; i < n; ++i) {
-    std::uint64_t input = ((i * 17) & 255) * 0x0101010101010101ULL;
+    std::uint64_t input = uarch::verify::gem5_input(Probe, i);
     asm volatile("" : "+r"(input) : : "memory");
     std::uint64_t value = 0;
     if constexpr (Probe == 0) value = bitword_low_matches(input);
     if constexpr (Probe == 1) value = bitword_high_matches(input);
-    if constexpr (Probe == 2) value = flow_select_register_u64((i & 1) == 0, input, ~input);
-    if constexpr (Probe == 3) value = flow_select_u64((i & 1) == 0, input, ~input);
+    if constexpr (Probe == 2) value = flow_select_register_u64((input & 1) == 0, input, ~input);
+    if constexpr (Probe == 3) value = flow_select_u64((input & 1) == 0, input, ~input);
     if constexpr (Probe == 4) value = fast_divisor_u64_div(d64, input);
     if constexpr (Probe == 5) value = fast_divisor_u32_rem(d32, static_cast<std::uint32_t>(input));
     if constexpr (Probe == 6) value = uarch_arch_scalar_gather(input, 0x5555555555555555ULL);
     if constexpr (Probe == 7) {
       auto a = std::bit_cast<uarch::text::FixedAscii<16>>(std::array<std::uint64_t, 2>{input & 127, 0});
-      auto b = std::bit_cast<uarch::text::FixedAscii<16>>(std::array<std::uint64_t, 2>{(input ^ (i & 1)) & 127, 0});
+      auto b = std::bit_cast<uarch::text::FixedAscii<16>>(std::array<std::uint64_t, 2>{(input ^ (input & 1)) & 127, 0});
       value = text_eq16(a, b);
     }
     if constexpr (Probe == 8) value = bits_all_of3(input);
@@ -153,14 +167,16 @@ std::uint64_t run(std::uint64_t n) noexcept {
     if constexpr (Probe == 10) value = x86_v3_gather(input, 0x5555555555555555ULL);
     if constexpr (Probe == 11) value = x86_v3_slow_pdep_gather(input, 0x5555555555555555ULL);
     if constexpr (Probe == 12)
-      value =
-          static_cast<std::uint64_t>(uarch_arch_masked_sum(keys.data(), values.data(), static_cast<std::int64_t>(i & 7) - 2));
-    if constexpr (Probe == 13) value = uarch_arch_first_ge(keys.data(), static_cast<std::int64_t>(i & 7) - 2);
+      value = static_cast<std::uint64_t>(
+          uarch_arch_masked_sum(keys.data(), values.data(), static_cast<std::int64_t>(input & 7) - 2));
+    if constexpr (Probe == 13) value = uarch_arch_first_ge(keys.data(), static_cast<std::int64_t>(input & 7) - 2);
 #endif
     if constexpr (Probe == 14) {
       asm volatile("" : "+m"(callback) : : "memory");
       value = callback(input);
     }
+    if constexpr (Probe == 15) value = flow_select_register_cmp_u64(input, ~input, input, ~input);
+    if constexpr (Probe == 16) value = fast_divisor_u64_div_branchless(d64, input);
     asm volatile("" : "+r"(value));
     acc = combine(acc, i, value);
   }
@@ -243,6 +259,12 @@ extern "C" int uarch_gem5_entry(int argc, char** argv) noexcept {
 #endif
     case 14:
       acc = run<14>(n);
+      break;
+    case 15:
+      acc = run<15>(n);
+      break;
+    case 16:
+      acc = run<16>(n);
       break;
     default:
       return 2;

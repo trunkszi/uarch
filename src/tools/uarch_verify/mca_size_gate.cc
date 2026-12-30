@@ -231,7 +231,7 @@ std::vector<Result> execute(const Context& context, std::string_view name) {
 std::string report_json(const Context& context, const std::vector<Result>& results) {
   auto version = command({(context.tools / "llvm-objdump").string(), "--version"});
   std::vector<std::string> hash_args{"/usr/bin/sha256sum"};
-  for (auto name : {"layout", "bits", "flow", "arithmetic", "mem", "arch"})
+  for (auto name : {"layout", "bits", "flow", "arithmetic", "mem", "arch", "simd"})
     hash_args.push_back((context.root / "src/probes" / (std::string(name) + "_probes.cc")).string());
   hash_args.push_back((context.root / "src/probes/delegate_targets.cc").string());
   hash_args.push_back((context.root / "include/uarch/probes/delegate_targets.hpp").string());

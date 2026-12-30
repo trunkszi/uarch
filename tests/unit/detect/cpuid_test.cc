@@ -29,6 +29,19 @@ void Identify(uarch::detect::Snapshot& src, std::string_view vendor, std::uint32
 }
 }  // namespace detect_fixture
 #ifndef UARCH_TEST_SUPPORT_ONLY
+static_assert([] {
+  using namespace uarch::detect;
+  for (auto family : {0U, 5U, 6U, 14U, 15U, 16U, 25U, 26U, 270U, 271U})
+    for (auto model : {0U, 15U, 16U, 112U, 255U, 256U}) {
+      auto encoded = encode_family_model(family, model);
+      if (encoded.has_value() != (family <= 270 && model <= 255 && (family == 6 || family >= 15 || model <= 15))) return false;
+      if (encoded) {
+        auto [f, m] = family_model(*encoded);
+        if (f != family || m != model) return false;
+      }
+    }
+  return true;
+}());
 static_assert(std::is_empty_v<uarch::detect::HardwareCpuid> && !std::is_trivially_copyable_v<uarch::detect::HardwareCpuid> &&
               std::is_trivially_copy_constructible_v<uarch::detect::HardwareCpuid> &&
               std::is_trivially_destructible_v<uarch::detect::HardwareCpuid>);

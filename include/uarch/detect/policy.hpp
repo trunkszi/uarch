@@ -3,7 +3,7 @@
 #include <span>
 #include <uarch/detect/quirks.hpp>
 namespace uarch::detect {
-enum class WidePolicy : std::uint8_t { Max256, Allow512 };
+enum class WidePolicy : std::uint8_t { Max256, Auto, Allow512 };
 enum class UnknownPdep : std::uint8_t { Conservative, AssumeFast };
 enum class ExecutionDomainPolicy : std::uint8_t { CommonSubset, RequireHomogeneous };
 struct DetectPolicy {
@@ -18,7 +18,9 @@ template <CpuidSource S>
   auto cost = quirks::pdep_cost(source);
   if (cost == quirks::PdepCost::Slow || (cost == quirks::PdepCost::Unknown && policy.unknown_pdep == UnknownPdep::Conservative))
     return tiers::TierId::X86V3SlowPdep;
-  if (policy.wide == WidePolicy::Allow512 && !quirks::avoid_wide(source) && v4_supported(source)) return tiers::TierId::X86V4;
+  if ((policy.wide == WidePolicy::Allow512 || (policy.wide == WidePolicy::Auto && quirks::prefer_wide(source))) &&
+      !quirks::avoid_wide(source) && v4_supported(source))
+    return tiers::TierId::X86V4;
   return tiers::TierId::X86V3;
 }
 [[nodiscard]] constexpr tiers::TierId intersect(tiers::TierId a, tiers::TierId b) noexcept {

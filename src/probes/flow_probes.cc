@@ -1,7 +1,10 @@
 #include <uarch/core/flow/cold.hpp>
 #include <uarch/core/flow/delegate.hpp>
+#include <uarch/core/flow/eager.hpp>
+#include <uarch/core/flow/reduce_lanes.hpp>
 #include <uarch/core/mem/pool_index.hpp>
 #include <uarch/probes/delegate_targets.hpp>
+#include <uarch/probes/gate.hpp>
 using namespace uarch::flow;
 extern "C" [[gnu::noinline]] std::uint64_t flow_select_register_u64(bool cond, std::uint64_t a, std::uint64_t b) {
   return select_register(predicate(cond), a, b);
@@ -12,15 +15,12 @@ extern "C" [[gnu::noinline]] std::uint64_t flow_select_u64(bool cond, std::uint6
 extern "C" [[gnu::cold, gnu::noinline]] std::uint64_t cold_sink_fn(std::uint64_t x) { return x * 17 + 1; }
 extern "C" [[gnu::cold, gnu::noinline]] std::uint64_t cold_sink_body(std::uint64_t x) { return cold_call<cold_sink_fn>(x); }
 extern "C" [[gnu::noinline]] std::uint64_t flow_likely(bool c, std::uint64_t x) {
-  if (likely(c)) return x;
-  return cold_sink_body(x);
+  return branch_likely(c, [x] { return x; }, [x] { return cold_sink_body(x); });
 }
 extern "C" [[gnu::noinline]] std::uint64_t flow_unlikely(bool c, std::uint64_t x) {
-  if (unlikely(c)) return cold_sink_body(x);
-  return x;
+  return branch_unlikely(c, [x] { return cold_sink_body(x); }, [x] { return x; });
 }
 
-#include <uarch/probes/gate.hpp>
 constexpr std::uint64_t pair_sum(uarch::probes::RegisterPair pair) noexcept { return pair.a + pair.b; }
 extern "C" [[gnu::noinline]] std::uint64_t cold_invoke_pair(uarch::probes::RegisterPair pair) {
   return cold_invoke<pair_sum>(pair);
@@ -68,3 +68,13 @@ int delegate_checked_i32(IntCallback callback, int x) noexcept { return callback
 }
 
 }  // namespace uarch::probes
+extern "C" std::uint64_t flow_select_register_cmp_u64(std::uint64_t x, std::uint64_t y, std::uint64_t a, std::uint64_t b) {
+  return select_register(predicate(x < y), a, b);
+}
+extern "C" bool flow_eager_all(bool a, bool b, bool c) { return eager_all(a, b, c); }
+extern "C" bool flow_eager_any(bool a, bool b, bool c) { return eager_any(a, b, c); }
+
+extern "C" std::uint64_t flow_reduce_lanes(const std::uint64_t* data) {
+  constexpr auto sum = [](std::uint64_t a, std::uint64_t b) { return a + b; };
+  return reduce_lanes<4>(std::span<const std::uint64_t>(data, 8), std::uint64_t{0}, std::uint64_t{0}, sum, sum);
+}

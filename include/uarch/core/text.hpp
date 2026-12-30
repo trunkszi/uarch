@@ -16,6 +16,8 @@ constexpr unsigned char ascii_byte(std::byte c) noexcept { return std::to_intege
 template <std::size_t N>
   requires(N > 0)
 struct FixedAscii {
+  // Whole-word comparisons require non-NUL ASCII followed only by NUL
+  // padding. Direct writers must preserve this canonical representation.
   std::array<char, N> bytes{};
   static constexpr std::size_t kCapacity = N;
   [[nodiscard]] static constexpr FixedAscii empty() noexcept { return {}; }

@@ -4,12 +4,9 @@
 #include <limits>
 #include <string>
 #include <type_traits>
-#include <uarch/core/reflect.hpp>
+#include <uarch/core/layout/abi_class.hpp>
 
 namespace uarch::layout {
-template <class T>
-[[nodiscard]] consteval std::string_view padding_report();
-
 namespace detail {
 consteval std::string decimal(std::size_t value) {
   std::string digits;
@@ -53,14 +50,12 @@ consteval std::string_view member_error(std::meta::info member, std::size_t offs
   append_text(result, reason);
   return reflect::freeze_string(result);
 }
-}  // namespace detail
-
-/// Empty means padding-free under this library's scalar and aggregate rules.
-/// This proof grants neither arbitrary-bit validity nor aliasing permissions.
-template <class T>
-[[nodiscard]] consteval std::string_view padding_report() {
+template <class T, bool PointerFree>
+consteval std::string_view storage_report() {
   using U = std::remove_cv_t<T>;
   if constexpr (requires { sizeof(U); }) {
+    if constexpr (PointerFree && (std::is_pointer_v<U> || std::is_member_pointer_v<U>))
+      return storage_error<U>("pointer storage is not portable");
     if constexpr (std::is_same_v<U, bool> || std::is_same_v<U, long double>) {
       return detail::storage_error<U>("unsupported scalar representation");
     }
@@ -74,18 +69,16 @@ template <class T>
       return {};
     }
     if constexpr (std::is_enum_v<U>) {
-      return padding_report<std::underlying_type_t<U>>();
+      return storage_report<std::underlying_type_t<U>, PointerFree>();
     }
     if constexpr (std::is_bounded_array_v<U>) {
       if constexpr (std::extent_v<U> == 0)
         return detail::storage_error<U>("empty array");
       else
-        return padding_report<std::remove_extent_t<U>>();
+        return storage_report<std::remove_extent_t<U>, PointerFree>();
     }
-    if constexpr (std::is_class_v<U> && std::is_standard_layout_v<U> &&
-                  (std::is_trivially_copyable_v<U> ||
-                   (std::is_trivially_copy_constructible_v<U> && std::is_trivially_move_constructible_v<U> &&
-                    std::is_trivially_destructible_v<U>))) {
+    if constexpr (std::is_class_v<U> && std::is_standard_layout_v<U> && (std::is_trivially_copyable_v<U> || call_trivial<U>)) {
+      if constexpr (has_unnamed_bitfield<U>()) return storage_error<U>("unnamed bitfield");
       constexpr auto ctx = reflect::unchecked_context();
       constexpr auto bases = std::define_static_array(std::meta::bases_of(^^U, ctx));
       if constexpr (!bases.empty()) {
@@ -98,6 +91,7 @@ template <class T>
           } else {
             using M = [:std::meta::type_of(member):];
             constexpr auto offset = reflect::byte_offset(member);
+            if constexpr (has_unnamed_bitfield<M>()) return member_error<U>(member, offset, "unnamed bitfield");
             if constexpr (std::is_empty_v<M>) {
               // Shared empty storage contributes no bytes; an ordinary empty member
               // exposes its consumed byte at the next offset or the final tail check.
@@ -106,7 +100,7 @@ template <class T>
               if (offset != expected) {
                 return detail::member_error<U>(member, offset, "expected byte " + detail::decimal(expected));
               }
-              constexpr auto nested = padding_report<M>();
+              constexpr auto nested = storage_report<M, PointerFree>();
               if constexpr (!nested.empty()) return detail::member_error<U>(member, offset, nested);
               expected += sizeof(M);
             }
@@ -123,6 +117,27 @@ template <class T>
   } else {
     return detail::storage_error<U>("incomplete or non-object storage");
   }
+}
+
+}  // namespace detail
+
+/// No padding does not imply arbitrary-bit validity or aliasing permissions.
+template <class T>
+[[nodiscard]] consteval std::string_view padding_report() {
+  return detail::storage_report<T, false>();
+}
+
+template <class T>
+[[nodiscard]] consteval std::string_view zero_copy_report() {
+  return detail::storage_report<T, true>();
+}
+
+template <class T>
+concept ZeroCopySafe = zero_copy_report<T>().empty();
+
+template <class T>
+consteval void assert_zero_copy_safe() {
+  static_assert(ZeroCopySafe<T>, zero_copy_report<T>());
 }
 
 template <class T>

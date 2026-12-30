@@ -126,6 +126,16 @@ std::uint32_t classify(const Instruction& i, std::string_view current_symbol) {
   if ((m.starts_with('j') && !m.starts_with("jmp")) || m.starts_with("b.") || m == "cbz" || m == "cbnz" || m == "tbz" ||
       m == "tbnz")
     flags |= Jcc;
+  if (m == "csel") flags |= Csel;
+  if (m == "prfm") flags |= Prfm;
+  if (m.starts_with("set")) flags |= Setb;
+  if (m.starts_with("test")) flags |= Test;
+  if (m.starts_with("mul") || m.starts_with("imul") || m == "umulh" || m == "smulh") flags |= Mul;
+  if (i.operands.contains("memset") || (m.starts_with("rep") && i.operands.contains("stos"))) flags |= Memset;
+  if (m == "ud2" || m == "brk" || m == "trap" ||
+      ((m.starts_with("call") || m.starts_with("jmp") || m == "bl" || m == "b") &&
+       std::regex_search(i.operands, std::regex(R"(\babort\b)"))))
+    flags |= TrapOrAbort;
   if (m.starts_with("movabs")) flags |= Movabs;
   if (m.starts_with("call") || m == "bl" || m == "blr" || m == "br" ||
       ((m.starts_with("jmp") || m == "b") && external_branch(i, current_symbol)))
@@ -161,6 +171,7 @@ std::vector<std::string> check_function(const probes::Gate& gate, const Function
   std::uint32_t flags = 0;
   for (const auto& i : function.instructions) flags |= classify(i, function.symbol);
   if (function.references.find("__udivti3") != std::string::npos) flags |= probes::Udivti3;
+  if (function.references.contains("memset")) flags |= probes::Memset;
   if ((flags & gate.require) != gate.require) errors.push_back("missing required opcode: " + std::string(gate.symbol));
   if ((flags & gate.deny) != 0) errors.push_back("forbidden opcode: " + std::string(gate.symbol));
   if ((gate.require & probes::TailJmp) != 0) {
@@ -179,20 +190,24 @@ bool stack_parameter(const Function& function) {
   const std::regex stack(R"(^\s*(0x[0-9a-fA-F]+|[1-9][0-9]*)\(%rsp(?:,[^)]*)?\)|\(%rbp(?:,[^)]*)?\)|\[\s*(sp|x29)\b)");
   for (const auto& i : function.instructions) {
     if (i.mnemonic.starts_with("lea")) continue;
-    std::size_t comma = 0;
+    std::size_t start = 0;
     unsigned depth = 0;
-    for (; comma < i.operands.size(); ++comma) {
-      const char c = i.operands[comma];
-      if (c == '(') ++depth;
-      if (c == ')' && depth) --depth;
-      if (c == ',' && !depth) break;
+    for (std::size_t pos = 0; pos <= i.operands.size(); ++pos) {
+      const bool last = pos == i.operands.size();
+      const char c = last ? ',' : i.operands[pos];
+      if (c == '(' || c == '[') ++depth;
+      if ((c == ')' || c == ']') && depth) --depth;
+      if (c != ',' || depth) continue;
+      // AT&T moves have a write-only final operand, unlike comparisons.
+      if (last && start && (i.mnemonic.starts_with("mov") || i.mnemonic.starts_with("vmov"))) break;
+      if (std::regex_search(i.operands.substr(start, pos - start), stack)) return true;
+      start = pos + 1;
     }
-    if (std::regex_search(i.operands.substr(0, comma), stack)) return true;
   }
   return false;
 }
 bool indirect_parameter(const Function& function) {
-  const std::regex argument(R"(\([^)]*%(rdi|rsi|rdx|rcx|r8|r9)\b[^)]*\)|\[\s*x[0-3]\b)");
+  const std::regex argument(R"(\([^)]*%(rdi|rsi|rdx|rcx|r8|r9)\b[^)]*\)|\[\s*x[0-8]\b)");
   return std::ranges::any_of(function.instructions, [&](const auto& i) {
     return !i.mnemonic.starts_with("lea") && std::regex_search(i.operands, argument);
   });

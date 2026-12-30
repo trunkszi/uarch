@@ -15,6 +15,7 @@ template <class T, std::size_t Size, std::size_t Align = alignof(T), std::size_t
   else if constexpr (!std::is_class_v<U> || std::is_union_v<U> || !std::is_standard_layout_v<U>)
     return detail::storage_error<U>("standard-layout record required");
   else {
+    if constexpr (detail::has_unnamed_bitfield<U>()) return detail::storage_error<U>("unnamed bitfield");
     constexpr auto kContext = reflect::unchecked_context();
     constexpr auto kBases = std::define_static_array(std::meta::bases_of(^^U, kContext));
     if constexpr (!kBases.empty()) return detail::storage_error<U>("base classes are unsupported");

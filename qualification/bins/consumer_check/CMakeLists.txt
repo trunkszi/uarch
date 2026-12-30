@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.0)
+project(consumer_check LANGUAGES CXX)
+find_package(uarch CONFIG REQUIRED PATHS "${PACKAGE_PREFIX}" NO_DEFAULT_PATH)
+foreach(layer IN ITEMS uarch freestanding)
+  add_executable(check_${layer} main.cc)
+  target_link_libraries(check_${layer} PRIVATE uarch::${layer})
+endforeach()
+target_compile_definitions(check_uarch PRIVATE HOSTED)

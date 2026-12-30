@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <charconv>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <uarch/detect/host.hpp>
@@ -10,7 +11,6 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sched.h>
-#include <sys/auxv.h>
 #include <unistd.h>
 #endif
 
@@ -44,7 +44,7 @@ class File {
   }
   [[nodiscard]] int get() const noexcept { return fd_; }
 };
-std::expected<std::string, AuditError> ReadFile(const std::string& path) noexcept {
+std::expected<std::string, AuditError> ReadFile(const std::string& path, std::size_t limit = 1024 * 1024) noexcept {
   File file{::open(path.c_str(), O_RDONLY | O_CLOEXEC)};
   if (file.get() < 0) return std::unexpected(AuditError::Unavailable);
   std::string result;
@@ -56,7 +56,7 @@ std::expected<std::string, AuditError> ReadFile(const std::string& path) noexcep
       return std::unexpected(AuditError::Unavailable);
     }
     if (count == 0) return result;
-    if (result.size() + static_cast<std::size_t>(count) > 1024 * 1024) return std::unexpected(AuditError::Malformed);
+    if (result.size() + static_cast<std::size_t>(count) > limit) return std::unexpected(AuditError::Malformed);
     result.append(buffer.data(), static_cast<std::size_t>(count));
   }
 }
@@ -144,6 +144,109 @@ std::expected<Snapshot, AuditError> RemoteSnapshot(std::uint32_t cpu) noexcept {
 }  // namespace
 
 namespace detail {
+namespace {
+constexpr std::string_view KernelName(std::string_view feature_name) noexcept {
+  if (feature_name == "sse3") return "pni";
+  if (feature_name == "cmpxchg16b") return "cx16";
+  if (feature_name == "sse4.1") return "sse4_1";
+  if (feature_name == "sse4.2") return "sse4_2";
+  if (feature_name == "lzcnt") return "abm";
+  return feature_name;
+}
+bool ParseFlags(std::string_view flags, Snapshot& source) noexcept {
+  constexpr std::string_view valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+  while (!flags.empty()) {
+    auto end = flags.find_first_of(" \t");
+    auto flag = flags.substr(0, end);
+    if (flag.find_first_not_of(valid) != std::string_view::npos) return false;
+    if (flag == "hypervisor") source.signature.ecx |= 1U << 31;
+    if (flag == "3dnowprefetch") source.extended_features.ecx |= 1U << 8;
+    if (flag == "nonstop_tsc") source.invariant.edx |= 1U << 8;
+    for (const auto& r : kRequirements) {
+      if (flag != KernelName(r.name)) continue;
+      auto& reg = r.ebx ? source.structured.ebx : (r.leaf == 1 ? source.signature.ecx : source.extended_features.ecx);
+      reg |= 1U << r.bit;
+      break;
+    }
+    if (end == std::string_view::npos) break;
+    flags = Trim(flags.substr(end));
+  }
+  return true;
+}
+using Record = std::pair<std::uint32_t, Snapshot>;
+std::optional<Record> ParseRecord(std::string_view block, const Snapshot& local) noexcept {
+  constexpr std::array<std::string_view, 6> keys{"processor", "vendor_id", "cpu family", "model", "cpuid level", "flags"};
+  std::array<std::string_view, keys.size()> fields{};
+  while (!block.empty()) {
+    auto end = block.find('\n');
+    auto line = block.substr(0, end);
+    auto colon = line.find(':');
+    if (colon == std::string_view::npos) return std::nullopt;
+    auto key = Trim(line.substr(0, colon));
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+      if (key != keys[i]) continue;
+      auto value = Trim(line.substr(colon + 1));
+      if (value.empty() || !fields[i].empty()) return std::nullopt;
+      fields[i] = value;
+    }
+    if (end == std::string_view::npos) break;
+    block.remove_prefix(end + 1);
+  }
+  const auto& [index, name, family, model, level, flags] = fields;
+  auto cpu = Number(index), fam = Number(family), mod = Number(model), limit = Number(level);
+  if (!cpu || *cpu > 65535 || !fam || *fam > 270 || !mod || *mod > 255 || !limit || *limit < 7 ||
+      *limit > std::numeric_limits<std::uint32_t>::max() || flags.empty() || name.size() != 12 ||
+      !std::ranges::all_of(name, [](char c) { return c >= ' ' && c <= '~'; }))
+    return std::nullopt;
+  auto signature = encode_family_model(static_cast<std::uint32_t>(*fam), static_cast<std::uint32_t>(*mod));
+  if (!signature) return std::nullopt;
+  auto word = [&](std::size_t offset) {
+    std::uint32_t value{};
+    for (unsigned i = 0; i < 4; ++i) value |= static_cast<std::uint32_t>(name[offset + i]) << (8 * i);
+    return value;
+  };
+  Snapshot source{};
+  source.basic = {static_cast<std::uint32_t>(*limit), word(0), word(8), word(4)};
+  source.signature.eax = *signature;
+  source.extended.eax = 0x80000007;
+  if (!ParseFlags(flags, source)) return std::nullopt;
+  // Linux exposes xsave, but an osxsave string alone cannot establish thread state.
+  if ((source.signature.ecx & (1U << 26)) && os_state(local, 0)) {
+    source.signature.ecx |= 1U << 27;
+    source.xcr0_value = local.xcr0();
+  }
+  return Record{static_cast<std::uint32_t>(*cpu), source};
+}
+}  // namespace
+std::expected<std::vector<Snapshot>, AuditError> parse_proc_cpuinfo(std::string_view text,
+                                                                    std::span<const std::uint32_t> allowed,
+                                                                    const Snapshot& local) noexcept {
+  std::map<std::uint32_t, Snapshot> records;
+  while (!text.empty()) {
+    auto end = text.find("\n\n");
+    auto block = Trim(text.substr(0, end));
+    if (!block.empty()) {
+      auto record = ParseRecord(block, local);
+      if (!record || !records.insert(*record).second) return std::unexpected(AuditError::Malformed);
+    }
+    if (end == std::string_view::npos) break;
+    text.remove_prefix(end + 2);
+  }
+  std::vector<Snapshot> sources;
+  sources.reserve(records.size());
+  bool matched = false;
+  for (auto cpu : allowed) {
+    auto node = records.extract(cpu);
+    if (node.empty()) return std::unexpected(AuditError::Unavailable);
+    const auto& source = node.mapped();
+    matched |= source.basic == local.basic && family_model(source.signature.eax) == family_model(local.signature.eax) &&
+               ((source.signature.ecx ^ local.signature.ecx) & (1U << 31)) == 0 &&
+               ((source.invariant.edx ^ local.invariant.edx) & (1U << 8)) == 0 && same_isa(source, local);
+    sources.push_back(source);
+  }
+  if (!matched) return std::unexpected(AuditError::Unavailable);
+  return sources;
+}
 std::expected<CpuList, AuditError> parse_cpu_list(std::string_view text) noexcept {
   text = Trim(text);
   if (text.empty()) return std::unexpected(AuditError::Malformed);
@@ -187,7 +290,12 @@ std::expected<HugePageConfig, AuditError> parse_huge_pages(std::string_view text
         if (values[i]) return std::unexpected(AuditError::Malformed);
         auto number = Trim(line.substr(kKeys[i].size()));
         auto space = number.find_first_of(" \t");
-        auto parsed = Number(number.substr(0, space));
+        if (i == 0) {
+          if (space == std::string_view::npos || Trim(number.substr(space)) != "kB")
+            return std::unexpected(AuditError::Malformed);
+          number = number.substr(0, space);
+        }
+        auto parsed = Number(number);
         if (!parsed) return std::unexpected(parsed.error());
         values[i] = *parsed;
       }
@@ -214,6 +322,11 @@ std::expected<CpuList, AuditError> affinity_cpus() noexcept {
 std::expected<ExecutionDomain, AuditError> execution_domain() noexcept {
 #if defined(__linux__) && defined(__x86_64__)
   struct RealBackend {
+    static std::expected<std::string, AuditError> cpuinfo() noexcept {
+      // Even a small affinity mask sees records for every online CPU.
+      constexpr std::size_t kCpuinfoLimit = 8192U * 4096U;
+      return ReadFile("/proc/cpuinfo", kCpuinfoLimit);
+    }
     static std::expected<CpuList, AuditError> affinity_cpus() noexcept { return uarch::detect::affinity_cpus(); }
     static std::expected<Snapshot, AuditError> local_snapshot() noexcept { return Snapshot::from_source(HardwareCpuid{}); }
     static std::expected<Snapshot, AuditError> remote_snapshot(std::uint32_t cpu) noexcept { return RemoteSnapshot(cpu); }
@@ -227,7 +340,8 @@ std::expected<ExecutionDomain, AuditError> execution_domain() noexcept {
 HostReport HostHardwareAudit::probe() noexcept {
   HostReport report;
 #if defined(__linux__)
-  auto cpus = affinity_cpus();
+  auto domain = execution_domain();
+  auto cpus = domain ? std::expected<CpuList, AuditError>{domain->cpus} : affinity_cpus();
   if (cpus) {
     report.affinity_cpus = Observed<CpuList>::known(*cpus);
     auto lines = CacheLines(*cpus);
@@ -243,8 +357,7 @@ HostReport HostHardwareAudit::probe() noexcept {
     if (huge) report.huge_pages = Observed<HugePageConfig>::known(*huge);
   }
 #if defined(__x86_64__)
-  auto domain = execution_domain();
-  if (domain && cpus && domain->cpus == *cpus && !domain->sources.empty()) {
+  if (domain && !domain->sources.empty()) {
     bool homogeneous = true, tsc = true;
     for (const auto& source : domain->sources) {
       homogeneous &= same_isa(domain->sources.front(), source);
@@ -254,7 +367,7 @@ HostReport HostHardwareAudit::probe() noexcept {
     report.invariant_tsc = Observed<bool>::known(tsc);
   }
 #elif defined(__aarch64__)
-  if ((getauxval(AT_HWCAP) & (1UL << 1)) != 0) report.isa_homogeneous = Observed<bool>::known(true);
+  // HWCAP describes the process-wide baseline, not equality between CPUs.
   report.invariant_tsc = Observed<bool>::unsupported();
 #else
   report.isa_homogeneous = Observed<bool>::unsupported();

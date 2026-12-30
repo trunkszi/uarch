@@ -1,0 +1,13 @@
+processor:1
+vendor_id:GenuineIntel
+cpu family:6
+model:15
+cpuid level:16
+flags:fpu
+
+processor:0
+vendor_id:GenuineIntel
+cpu family:6
+model:15
+cpuid level:16
+flags:fpu

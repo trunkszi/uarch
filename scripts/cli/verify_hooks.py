@@ -103,10 +103,13 @@ def uarch_verify_hook(request: VerifyRequest) -> VerifyGateResult:
     with runtime_execution_context(directory, spec) as env:
         for gate in gates:
             command = [str(verifier), gate]
+            gate_env = env
+            if gate in {"pmu-gate", "all"}:
+                gate_env = {"UARCH_PMU_CORE": str(request.core), **env}
             if request.probes and gate in {"gem5-gate", "all"}:
                 command.extend(("--gem5-probe", ",".join(request.probes)))
             command.extend(request.extra_args)
-            request.out.run_command(command, cwd=request.project_root, env=env)
+            request.out.run_command(command, cwd=request.project_root, env=gate_env)
     return VerifyGateResult(
         request.gate,
         request.preset,

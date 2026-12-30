@@ -25,6 +25,8 @@ template <class Spec>
     return "specification must be a record";
   else {
     if (!std::meta::bases_of(^^Spec, reflect::unchecked_context()).empty()) return "specification bases are unsupported";
+    for (auto m : std::meta::members_of(^^Spec, reflect::unchecked_context()))
+      if (std::meta::is_bit_field(m) && !std::meta::has_identifier(m)) return "unnamed bitfield";
     std::uint64_t used = 0;
     std::string error;
     template for (constexpr auto kMember :

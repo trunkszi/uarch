@@ -56,6 +56,9 @@ CMake 导出 `uarch::tiers`、`uarch::core`、`uarch::arch`、`uarch::primitives
 `assert_no_padding<T>()` 在错误中给出反射得到的类型及成员上下文。这是表示证明，
 并不定义序列化协议，也不保证任意字节序列能建立有效对象生命周期。
 
+`NoPadding<T>` 允许进程内指针。`ZeroCopySafe<T>` 还会递归排除普通指针与成员指针。
+可在编译期用 `zero_copy_report<T>()` 查看拒绝原因。
+
 `RegisterLeaf`、`RegisterPassable`、`GprPair`、`sysv_classify` 与
 `aapcs64_classify` 表达不同的 ABI 属性。分类器采用保守策略，最大处理 16 字节。
 `CacheAligned<T>` 和 `Isolated<T>` 分别提供 64 与 128 字节对齐；它们可能产生
@@ -90,7 +93,7 @@ static_assert(example());
 行操作要求记录允许默认构造和成员赋值。
 
 所有成员为相同的非数组类型时，`matrix()` 返回形状为 `[N, column_count()]`
-的 mdspan。自定义 accessor 保持对独立列数组的引用，不会把填充区或不同数组
+的 mdspan。行步长为 1，逻辑列步长为 `std::bit_ceil(N)`。自定义 accessor 保持对独立列数组的引用，不会把填充区或不同数组
 强行扁平化，也不会跨数组对象边界做指针运算。const 容器产生只读视图。
 span 和 matrix 都借用容器存储，必须避免悬空或在容器移动、销毁后继续使用。
 容器复制会复制值，之前取得的视图不会自动改为指向副本。异构记录不提供 matrix；标准 mdspan 同样禁止数组元素类型。
@@ -151,6 +154,9 @@ range adaptor closure 实现，支持 forward range 管道组合，保留引用�
 整组尾块。块大小必须为正。右值容器由 `views::all` 持有，左值容器的视图仍借用
 原容器生命周期。
 
+`branch_likely(cond, on_true, on_false)` 与 `branch_unlikely` 只调用选中的可调用对象。
+分支提示直接标记在条件分支上，避免 Clang 在布尔值包装函数中丢失权重。
+
 ## 算术、内存、SIMD 与定长容器
 
 `FastDivisorU32/U64::try_new` 拒绝零并预计算倒数参数；`divisor_u32<D>()` 和
@@ -158,6 +164,9 @@ range adaptor closure 实现，支持 forward range 管道组合，保留引用�
 硬件除法。这些值类型可平凡复制，有效构造的对象具有精确除法语义。
 `PowerOfTwo<Log>` 提供除法、余数和可检查的对齐操作。饱和算术兼容两套标准库的
 命名，`checked_add/sub/mul` 使用 optional 表达失败，不依赖异常。
+
+动态除数可复用 `FastDivisorU64` 的预计算结果，调用 `div_branchless`、
+`rem_branchless` 或 `div_rem_branchless`。
 
 `PoolIndex<Tag>` 是非零 32 位物理槽，`OptionalPoolIndex<Tag>` 用零表示空值，
 大小保持四字节；二者均保留标量寄存器 ABI。`Pool<T, Log>` 借用恰好 `2^Log`
@@ -170,15 +179,18 @@ range adaptor closure 实现，支持 forward range 管道组合，保留引用�
 `NonTemporal`。提示不提供同步、所有权或生命周期延长。
 `simd::vec<T, N>` 提供定宽向量，不需要堆分配运行时。
 
+SIMD 掩码的 `to_bitmask()` 将第零个元素映射到最低位，在支持的宽度上使用向量指令。
+`FoldHalves` 在向量寄存器中完成最后两个元素的归约，浮点计算按相邻元素配对，
+保留舍入顺序和正负零相等时的选择规则。
+
 `container::inplace_vector<T, N>` 是 C++26 P0843 定容向量：迭代器、
 `data`/`operator[]`/`at`/`front`/`back`、`resize`/`reserve`，以及 insert、
 erase、assign、append 等修改操作。容量与越界违反调用 `std::abort()`，因为库以
 `-fno-exceptions` 构建。`try_emplace_back`、`try_push_back`、`try_append_range` 与
 `try_resize` 提供有界失败处理；`try_resize` 在请求大小超出容量时保持向量不变。
 `unchecked_*` 是已证明容量的路径。
-`container::freestanding::inplace_vector<T, N>` 删除无界构造与修改操作，
-独立实现的调用方必须使用 `try_*` 或 `unchecked_*`。`N == 0` 是空的平凡类型。
-存储完全内联。
+`container::freestanding::inplace_vector<T, N>` 私有组合内联存储，
+通过 `try_*` 或 `unchecked_*` 修改元素。容量为零时，可失败的插入操作返回失败。
 
 ## ISA 能力令牌与入口
 
@@ -187,7 +199,7 @@ erase、assign、append 等修改操作。容量与越界违反调用 `std::abor
 
 #if defined(__x86_64__)
 struct Gather {
-  [[gnu::target("arch=x86-64-v3"), gnu::always_inline]]
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"), gnu::always_inline]]
   std::uint64_t operator()(uarch::X86V3 token, std::uint64_t v,
                            std::uint64_t mask) const noexcept {
     return token.bit_gather(v, mask);
@@ -208,12 +220,16 @@ std::uint64_t gather_proven(uarch::X86V3 token, std::uint64_t v,
 能力。Tier 分派不隐式执行 CPUID 或 OS 检测。
 
 `run_x86_v3`、`run_x86_v3_slow_pdep`、`run_x86_v4` 与 `run_aarch64_neon`
-提供使用字面量 target 的入口。调用 ISA 方法的 Body 重载必须声明与入口匹配的
-目标；Clang 和 GCC 都不会让 baseline 的通用 `always_inline` Body 自动继承
-调用者 target。baseline 直接调用 x86 token 的 ISA 方法会被编译期拒绝。
+为各 tier 提供入口。请像 `Gather` 一样追加指令集特性，以保留翻译单元的 CPU 特性。
+在基线 x86-64 上，入口也兼容旧式 `arch=x86-64-v3` Body。Clang 和 GCC 都不会让
+通用的 `always_inline` Body 自动继承调用者的 target。基线代码直接调用 x86 token 的
+ISA 方法会被编译期拒绝。
 `dispatch_kernel` 的 Body 应提供各 tier 的重载。SlowPdep 用 `tzcnt`/`blsr`
 汇编循环防止被优化为微码 `pext`/`pdep`。SIMD 求和按模 2^64 回绕，查找返回首个
 匹配 lane 或空 optional。
+
+`Tier::dispatch_pruned` 和 `dispatch_kernel_pruned` 在编译期裁掉低于编译单元
+指令集基线的分支。例如，V4 构建可将 V3 令牌分派到 V4。部署时必须满足该基线。
 
 ## 无运行时文本、哈希与布局检查
 
@@ -230,9 +246,21 @@ std::uint64_t gather_proven(uarch::X86V3 token, std::uint64_t v,
 链接 `uarch::primitives` 或 `uarch::freestanding`。`uarch::detect::detect()`
 审计工作线程的执行域后返回
 `std::expected<uarch::arch::Tier, DetectError>`，不会修改线程亲和性。
-在 x86 Linux 上，单 CPU 掩码直接使用 CPUID/XGETBV；多 CPU 掩码需要读取所有
-允许 CPU 对应的 `/dev/cpu/N/cpuid`，并在审计结束时确认掩码未变。
+在 x86 Linux 上，单 CPU 掩码直接使用 CPUID/XGETBV。多个 CPU 时先读取各 CPU 的
+CPUID 设备，失败时可通过普通用户可读的 `/proc/cpuinfo` 交叉验证。
+记录必须覆盖所有允许的 CPU，至少一条与本地硬件证据相符，审计前后掩码必须一致。
 令牌存活期间必须保持已审计的执行域和 OS ISA 状态，跨线程传递令牌也必须满足此条件。
+
+`detect_with_evidence()` 同时返回层级、`DomainEvidence` 证据来源和
+`degraded_to_scalar`，可区分已验证的标量层级与缺失证据导致的回退。
+Linux AArch64 的 `hwcap::sve_supported()` 与 `hwcap::sve2_supported()`
+单独报告进程能力，不改变 NEON 分派。
+
+默认宽度策略为 `WidePolicy::Max256`。在满足 V4 与 PDEP 策略时，
+`WidePolicy::Auto` 根据 `prefer_wide` 选择裸机 AMD 家族 0x19 及以上，
+以及 Intel 家族 6 型号 0x8f、0xcf、0xad、0xae。
+Auto 和 Allow512 都避开 Intel 家族 6 的八个型号
+0x55、0x6a、0x6c、0x7d、0x7e、0x8c、0x8d、0xa7。
 
 默认的 `CommonSubset` 策略在证据不可用时回退到 `Scalar`；
 `RequireHomogeneous` 对无法验证或不一致的执行域返回错误。
@@ -251,6 +279,9 @@ CMake 会从 `trunkszi/clang-cross`、`trunkszi/gnu-cross` 或 `trunkszi/musl-cr
 下载对应的 `v0.0.1` 发布包（`ubuntu22`、`centos7`、`amazonlinux2` 或 `alinux3`）
 并校验 SHA256。`examples/` 构建 `uarch_example_basic_usage`，链接
 `uarch::uarch`，因此同时链接 `uarch::detect`。
+
+独立验证套件的运行方式见 `qualification/README.md`。
+实测数据和跨语言比较的适用范围见 `qualification/RESULTS.md`。
 
 ### 统一构建 CLI
 
@@ -323,16 +354,18 @@ MCA 默认逐探针建模 `znver4`、`znver5`、`sapphirerapids`，AArch64 默�
 内核策略禁止 PMU 时也会在校验和检查后报告 `NotRun`，可配置 `kernel.perf_event_paranoid<=1`
 或授予 `CAP_PERFMON` 后取得硬件证据。参见 [Linux PMU 接口](https://man7.org/linux/man-pages/man2/perf_event_open.2.html)。
 
-报告包含 cycles/op、instructions/op、IPC、branch-misses/op，以及归一化的 Retiring、Bad Speculation、
-Frontend Bound、Backend Bound 估计与主导瓶颈。可用 Zen 原始事件用于槽位模型；否则采用指令、停顿周期及
-每次分支失误 16 周期的启发式模型。这些诊断估计并非厂商认证的 Top-Down 分解。
+通过 `UARCH_PMU_CORE` 指定非负 CPU 编号。参数无效或无法绑定时验证失败。
+报告包含 cycles/op、IPC 和分支失误率。支持的 Zen 4 和 Zen 5 CPU 使用 64 位原始事件编码，
+按实测周期容量计算分派、前端、后端与 SMT 槽位，总占比必须在 98% 至 102% 之间。
+提交、错误推测、前端、后端与 SMT 占比不再归一化。
+通用回退模型使用指令、停顿与每次分支失误 16 周期的估值并归一化。外部采样不运行参考循环。
 无分支选择和位匹配探针要求 branch-misses/op 不超过 `0.005`。
 
-`./do verify gem5 --all` 首先运行专用 `uarch_gem5_probe` 的十个必选标量探针（含 `delegate_dispatch`），将位置敏感校验和与宿主参考计算比较。
-客体程序不运行参考循环，不查询 CPU，不操作亲和性，也不链接宿主验证 CLI，只输出一行 `UARCH_GEM5` 结果。输入将字节 `(17*i)&255` 重复铺入 64 位字，周期为 256 次操作，SIMD 探针使用固定数组。
+`./do verify gem5 --all` 首先运行专用 `uarch_gem5_probe` 的十二个必选标量探针（含 `delegate_dispatch`），将位置敏感校验和与宿主参考计算比较。
+客体程序不运行参考循环，不查询 CPU，不操作亲和性，也不链接宿主验证 CLI，只输出一行 `UARCH_GEM5` 结果。PMU 与客体循环使用可复现的 SplitMix64 输入覆盖无分支选择的两种结果。
 门禁从 `PATH` 查找 `gem5.fast` / `gem5.opt`，或使用 `UARCH_GEM5_BIN`；未安装时在原生校验后报告 `NotRun`，
 显式指定无效路径则失败。`./do verify gem5 --probe delegate_dispatch -- --gem5-cpu zen5-o3` 可选择逗号分隔的探针名称；
-省略时运行全部探针，未知名称直接失败。`UARCH_GEM5_CPU` 或 `--gem5-cpu` 可选择逗号分隔的参数化模型：
+省略时运行十二个基线探针，未知名称直接失败。`UARCH_GEM5_CPU` 或 `--gem5-cpu` 可选择逗号分隔的参数化模型：
 
 | 参数化模型 | 启发来源别名 | 宽度 / ROB / IQ / LQ / SQ |
 | --- | --- | --- |
@@ -351,12 +384,13 @@ L1 标签/数据延迟为 2/2 周期，L2 标签/数据/响应延迟为 2/8/2 �
 每个探针执行 `0000000512`、`0000002560`、`0000004608` 三个固定宽度参数，设置
 `GLIBC_TUNABLES=glibc.pthread.rseq=0`。只对原始可加计数器作差，周期/操作斜率漂移不得超过 5%，
 再从最后 2048 次操作计算指标。`o3-rename-slot` 使用重命名宽度、空闲/冲刷周期及提交操作数归因，
-ROB/IQ/LQ/SQ 满事件仅作为独立压力指标。缺少重命名槽位统计报告 `NotRun`；必选探针的核心统计缺失、槽位不一致或校验和错误均失败。分支误预测及内存顺序违规计数器必须存在。仿真受 120 秒宿主超时及 50 亿 tick 上限约束。
+ROB/IQ/LQ/SQ 满事件仅作为独立压力指标。缺少重命名槽位或核心统计、槽位不一致、校验和错误均失败。分支误预测及内存顺序违规计数器必须存在。仿真受 120 秒宿主超时及 50 亿 tick 上限约束。
 无分支探针要求误预测/操作不超过 `0.005`，内存顺序违规必须为零。
 含循环开销的预算为 `uarch_arch_scalar_gather` 与 `bit_ones_sum` 256 cycles/op，其余探针 32 cycles/op，
 可用正有限数 `UARCH_GEM5_MAX_CYCLES_PER_OP` 覆盖。独立仿真通过有限工作线程并行执行，报告按配置与探针顺序输出。
 归因槽位宽度来自配置 JSON；独立静态 ELF 使用原始 Linux 系统调用，避免动态加载器与 libc 启动开销。
-仅五个扩展 BMI/VEX/AVX2 探针的执行、校验和或统计失败逐探针报告 `Unsupported`；标量 gather 仍为必选探针，十个必选标量探针（含 `delegate_dispatch`）必须全部通过。
+五个扩展 BMI/VEX/AVX2 探针需显式指定。仅当 gem5 明确拒绝解码扩展指令时，
+返回 `Unsupported` 并以状态码 1 退出。其他执行错误、校验和错误或无效统计均导致失败。
 
 首次配置时，`UARCH_BUILD_TOOLS` 默认与测试开关一致；无需验证工具时可显式设置
 `-DUARCH_BUILD_TOOLS=OFF`。工具需要匹配的 LLVM 工具，以及已配置的 `clapp`

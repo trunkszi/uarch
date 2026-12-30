@@ -44,3 +44,9 @@ static_assert(CacheLineSized<CacheAligned<int>> && !CacheLineDense<CacheAligned<
 static_assert(assert_cache_line<CacheAligned<int>>() && assert_isolated<Isolated<int>>());
 static_assert(assert_register_pass<Pair>() && assert_gpr_pair<Pair>());
 int main() {}
+
+struct HiddenBits {
+  unsigned : 0;
+  int value;
+};
+static_assert(!uarch::layout::check_layout<HiddenBits, sizeof(HiddenBits)>());

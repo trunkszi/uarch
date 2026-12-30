@@ -2,7 +2,7 @@
 #include <uarch/tiers/tier_id.hpp>
 
 using namespace uarch::tiers;
-static_assert(all_tiers().size() == 5);
+static_assert(all_tiers().size() == 5 && all_tiers().front() == TierId::Scalar);
 static_assert(std::to_underlying(TierId::Scalar) == 0 && std::to_underlying(TierId::Aarch64Neon) == 4);
 static_assert(as_str(TierId::X86V3SlowPdep) == "x86_v3_slow_pdep");
 static_assert(from_str("x86_v4") == TierId::X86V4);
@@ -20,7 +20,7 @@ static_assert(!vector_bytes(static_cast<TierId>(255)) && !max_vector_bits(static
               !has_fast_pdep(static_cast<TierId>(255)));
 static_assert(has_fast_pdep(TierId::X86V3) == true && has_fast_pdep(TierId::X86V3SlowPdep) == false);
 static_assert(!meta_of(static_cast<TierId>(255)) && !as_str(static_cast<TierId>(255)));
-static_assert(!from_str("X86_V4"));
+static_assert(from_str("X86_V4") == std::optional<TierId>{});
 static_assert(uarch::reflect::freeze_string(*as_str(TierId::X86V4)) == "x86_v4");
 static_assert(std::popcount(meta_of(TierId::X86V3)->feature_flags) == 16);
 static_assert(std::popcount(meta_of(TierId::X86V4)->feature_flags) == 21);

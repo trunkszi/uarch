@@ -6,6 +6,7 @@ static_assert(sizeof(FixedAscii<16>) == 16 && uarch::layout::NoPadding<FixedAsci
 static_assert(uarch::layout::GprPair<FixedAscii<16>>);
 consteval bool TextChecks() {
   auto text = FixedAscii<8>::try_from("hello");
+  if (!text || text->bytes != std::array<char, 8>{'h', 'e', 'l', 'l', 'o', 0, 0, 0}) return false;
   if (!text || text->as_string_view() != "hello" || text->size() != 5 || text->as_bytes()[7] != 0) return false;
   if (text->fnv1a64() != uarch::hash::fnv1a64("hello")) return false;
   if (FixedAscii<2>::try_from("abc").error() != AsciiError::TooLong) return false;

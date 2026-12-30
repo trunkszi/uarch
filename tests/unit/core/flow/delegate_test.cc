@@ -37,6 +37,10 @@ extern "C" int c_last(int value, void* p) noexcept { return raw(p, value); }
 }  // namespace
 int main() {
   Receiver receiver{.bias = 2};
+  auto bound = uarch::flow::bind<[](Receiver& target, int n) noexcept { target.add(n); }>(receiver);
+  bound(7);
+  if (receiver.total != 7) return 11;
+  receiver.total = 0;
   auto boolean = Callback<int(bool)>::bind<&Receiver::boolean>(receiver);
   auto optional = Callback<int(std::optional<int>)>::bind<&Receiver::optional>(receiver);
   auto expected = Callback<int(std::expected<int, int>)>::bind<&Receiver::expected>(receiver);
@@ -51,7 +55,8 @@ int main() {
   if (&reference() != &receiver.total) return 1;
   reference() = 7;
   const std::array values{1, 2, 3};
-  Callback<void(std::span<const int>)>::bind<&Receiver::batch>(receiver)(values);
+  const auto batch = Callback<void(std::span<const int>)>::bind<&Receiver::batch>(receiver);
+  batch(values);
   if (receiver.total != 13) return 2;
   int offset = 5;
   auto callback = Callback<int(int)>::from_raw(&raw, &offset);
@@ -66,3 +71,27 @@ int main() {
   if (snapshot(11) != 11 || self.callback || self.calls != 1) return 6;
   return 0;
 }
+
+union BitUnion {
+  unsigned long long value : 64;
+};
+struct [[gnu::packed]] Misaligned {
+  char lead;
+  BitUnion bits;
+};
+union HiddenUnion {
+  unsigned : 2;
+  int value;
+};
+static_assert(std::same_as<uarch::flow::CallArg<Misaligned>, Misaligned&&>);
+static_assert(std::same_as<uarch::flow::CallArg<HiddenUnion>, HiddenUnion&&>);
+
+union NarrowField {
+  unsigned value : 1;
+};
+struct [[gnu::packed]] MisalignedNarrow {
+  char lead;
+  NarrowField bits;
+};
+static_assert(std::same_as<uarch::flow::CallArg<NarrowField>, NarrowField>);
+static_assert(std::same_as<uarch::flow::CallArg<MisalignedNarrow>, MisalignedNarrow&&>);

@@ -33,7 +33,8 @@ template <class R, class Invoke>
 }
 }  // namespace detail
 
-/// ISA-using Body overloads must declare the same literal target as their entry.
+/// Entry targets include cx16 and sahf so baseline builds can inline legacy x86-64-v3 bodies.
+/// Resetting the architecture here would drop caller features required by always-inline helpers.
 /// Narrow values cross directly; wide values use references and explicit return storage.
 /// GCC entry thunks disable IPA so scalar replacement cannot reintroduce a target-dependent vector ABI.
 template <auto Body, class... Args>
@@ -47,8 +48,8 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v3"), gnu::noinline]] auto enter_x86_v3(X86V3 token, EntryParam<Args>... args) noexcept
-    -> EntryReturn<Body, X86V3, Args...> {
+[[gnu::target("avx,avx2,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,sse4.1,sse4.2"),
+  gnu::noinline]] auto enter_x86_v3(X86V3 token, EntryParam<Args>... args) noexcept -> EntryReturn<Body, X86V3, Args...> {
   return Body(token, args...);
 }
 template <auto Body, class... Args>
@@ -56,8 +57,9 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v3"), gnu::noinline]] void enter_x86_v3_out(EntryReturn<Body, X86V3, Args...>* out, X86V3 token,
-                                                                       EntryParam<Args>... args) noexcept {
+[[gnu::target("avx,avx2,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,sse4.1,sse4.2"),
+  gnu::noinline]] void enter_x86_v3_out(EntryReturn<Body, X86V3, Args...>* out, X86V3 token,
+                                        EntryParam<Args>... args) noexcept {
   using R = EntryReturn<Body, X86V3, Args...>;
   ::new (static_cast<void*>(out)) R(Body(token, args...));
 }
@@ -67,7 +69,8 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v3"), gnu::noinline]] auto run_x86_v3(X86V3 token, Args... args) noexcept {
+[[gnu::target("avx,avx2,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,sse4.1,sse4.2"),
+  gnu::noinline]] auto run_x86_v3(X86V3 token, Args... args) noexcept {
   return Body(token, args...);
 }
 template <auto Body, class... Args>
@@ -88,8 +91,8 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v3"), gnu::noinline]] auto enter_x86_v3_slow_pdep(X86V3SlowPdep token,
-                                                                             EntryParam<Args>... args) noexcept
+[[gnu::target("avx,avx2,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,sse4.1,sse4.2"),
+  gnu::noinline]] auto enter_x86_v3_slow_pdep(X86V3SlowPdep token, EntryParam<Args>... args) noexcept
     -> EntryReturn<Body, X86V3SlowPdep, Args...> {
   return Body(token, args...);
 }
@@ -98,9 +101,9 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v3"), gnu::noinline]] void enter_x86_v3_slow_pdep_out(EntryReturn<Body, X86V3SlowPdep, Args...>* out,
-                                                                                 X86V3SlowPdep token,
-                                                                                 EntryParam<Args>... args) noexcept {
+[[gnu::target("avx,avx2,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,sse4.1,sse4.2"),
+  gnu::noinline]] void enter_x86_v3_slow_pdep_out(EntryReturn<Body, X86V3SlowPdep, Args...>* out, X86V3SlowPdep token,
+                                                  EntryParam<Args>... args) noexcept {
   using R = EntryReturn<Body, X86V3SlowPdep, Args...>;
   ::new (static_cast<void*>(out)) R(Body(token, args...));
 }
@@ -110,7 +113,8 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v3"), gnu::noinline]] auto run_x86_v3_slow_pdep(X86V3SlowPdep token, Args... args) noexcept {
+[[gnu::target("avx,avx2,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,sse4.1,sse4.2"),
+  gnu::noinline]] auto run_x86_v3_slow_pdep(X86V3SlowPdep token, Args... args) noexcept {
   return Body(token, args...);
 }
 template <auto Body, class... Args>
@@ -131,8 +135,9 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v4"), gnu::noinline]] auto enter_x86_v4(X86V4 token, EntryParam<Args>... args) noexcept
-    -> EntryReturn<Body, X86V4, Args...> {
+[[gnu::target("avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,"
+              "sse4.1,sse4.2"),
+  gnu::noinline]] auto enter_x86_v4(X86V4 token, EntryParam<Args>... args) noexcept -> EntryReturn<Body, X86V4, Args...> {
   return Body(token, args...);
 }
 template <auto Body, class... Args>
@@ -140,8 +145,10 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v4"), gnu::noinline]] void enter_x86_v4_out(EntryReturn<Body, X86V4, Args...>* out, X86V4 token,
-                                                                       EntryParam<Args>... args) noexcept {
+[[gnu::target("avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,"
+              "sse4.1,sse4.2"),
+  gnu::noinline]] void enter_x86_v4_out(EntryReturn<Body, X86V4, Args...>* out, X86V4 token,
+                                        EntryParam<Args>... args) noexcept {
   using R = EntryReturn<Body, X86V4, Args...>;
   ::new (static_cast<void*>(out)) R(Body(token, args...));
 }
@@ -151,7 +158,9 @@ template <auto Body, class... Args>
 #if !defined(__clang__)
 [[gnu::noipa]]
 #endif
-[[gnu::target("arch=x86-64-v4"), gnu::noinline]] auto run_x86_v4(X86V4 token, Args... args) noexcept {
+[[gnu::target("avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,cx16,f16c,fma,lzcnt,movbe,popcnt,sahf,sse3,ssse3,"
+              "sse4.1,sse4.2"),
+  gnu::noinline]] auto run_x86_v4(X86V4 token, Args... args) noexcept {
   return Body(token, args...);
 }
 template <auto Body, class... Args>
@@ -226,6 +235,10 @@ template <auto Body, Arch A, class... Args>
     std::abort();
     return run_scalar<Body>(Scalar{}, std::move(args)...);
   }
+}
+template <auto Body, class... Args>
+[[gnu::always_inline]] constexpr auto dispatch_kernel_pruned(Tier tier, Args... args) {
+  return tier.dispatch_pruned([&]<Arch A> [[gnu::always_inline]] (A token) { return run<Body>(token, args...); });
 }
 template <auto Body, class... Args>
 [[gnu::always_inline]] constexpr auto dispatch_kernel(Tier tier, Args... args) {

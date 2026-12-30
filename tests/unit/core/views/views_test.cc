@@ -38,3 +38,14 @@ int main() {
   static_assert(!std::ranges::borrowed_range<decltype(owned)>);
   return linked_sum != 6;
 }
+
+static_assert([] {
+  using namespace uarch::views;
+  const auto parts = std::array{1, 2, 3} | chunk(2);
+  const auto indexed = std::array{4, 5} | enumerate;
+  static_assert(std::ranges::forward_range<decltype(parts)>);
+  static_assert(std::ranges::forward_range<decltype(indexed)>);
+  static_assert(std::same_as<decltype((*parts.begin()).front()), const int&>);
+  static_assert(std::same_as<decltype(std::get<1>(*indexed.begin())), const int&>);
+  return std::ranges::distance(parts) == 2 && std::ranges::distance(indexed) == 2;
+}());

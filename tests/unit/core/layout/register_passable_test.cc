@@ -48,3 +48,16 @@ static_assert(uarch::layout::RegisterPassable<uarch::mem::OptionalPoolIndex<int>
 static_assert(uarch::layout::GprPair<uarch::mem::OptionalPoolIndex<int>>);
 
 int main() {}
+
+struct DeletedMutable {
+  int value;
+  DeletedMutable(const DeletedMutable&) = default;
+  DeletedMutable(DeletedMutable&) = delete;
+};
+struct NontrivialMutable {
+  int value{};
+  NontrivialMutable(const NontrivialMutable&) = default;
+  NontrivialMutable(NontrivialMutable&) {}
+};
+static_assert(CallTrivial<DeletedMutable> && RegisterPassable<DeletedMutable>);
+static_assert(!CallTrivial<NontrivialMutable> && !RegisterPassable<NontrivialMutable>);

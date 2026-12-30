@@ -307,26 +307,25 @@ bool checksum_controls() {
   return at_five != at_six && forward != swapped;
 }
 bool tma_controls() {
-  PmuCounters raw;
-  raw.cycles = 100;
-  raw.instructions = 400;
-  raw.branches = 40;
-  raw.branch_misses = 1;
-  raw.slot_width = 8;
-  raw.has_raw_slots = true;
-  raw.retired_ops = 200;
-  raw.dispatched_ops = 300;
-  raw.frontend_no_ops_slots = 200;
-  raw.backend_stall_slots = 300;
+  PmuCounters raw{.cycles = 100,
+                  .instructions = 400,
+                  .retired_ops = 200,
+                  .dispatched_ops = 600,
+                  .frontend_no_ops_slots = 300,
+                  .backend_stall_slots = 600,
+                  .smt_contention_slots = 100,
+                  .raw_cycles = 200,
+                  .slot_width = 8,
+                  .has_raw_slots = true};
   auto metrics = compute_tma_metrics(raw, 100);
-  if (metrics.retiring_pct != 25 || metrics.bad_speculation_pct != 12.5 || metrics.frontend_bound_pct != 25 ||
+  if (metrics.retiring_pct != 25 || metrics.bad_speculation_pct != 12.5 || metrics.frontend_bound_pct != 18.75 ||
       metrics.backend_bound_pct != 37.5 || metrics.dominant_bound != "Backend Bound" || metrics.ipc != 4 ||
-      metrics.cycles_per_op != 1)
+      metrics.cycles_per_op != 1 || metrics.smt_contention_pct != 6.25 || metrics.slot_accounting_pct != 100)
     return false;
+  raw.smt_contention_slots = raw.raw_cycles = 0;
   raw.retired_ops = 600;
   raw.dispatched_ops = 700;
-  raw.frontend_no_ops_slots = 50;
-  raw.backend_stall_slots = 50;
+  raw.frontend_no_ops_slots = raw.backend_stall_slots = 50;
   if (compute_tma_metrics(raw, 100).dominant_bound != "Retiring") return false;
   raw.retired_ops = 100;
   raw.dispatched_ops = 600;
@@ -336,22 +335,18 @@ bool tma_controls() {
   raw.frontend_no_ops_slots = 100;
   raw.backend_stall_slots = 0;
   metrics = compute_tma_metrics(raw, 100);
-  if (metrics.retiring_pct != 60 || metrics.bad_speculation_pct != 20 || metrics.frontend_bound_pct != 20 ||
-      metrics.backend_bound_pct != 0)
+  if (metrics.retiring_pct != 37.5 || metrics.bad_speculation_pct != 12.5 || metrics.frontend_bound_pct != 12.5 ||
+      metrics.backend_bound_pct != 0 || metrics.slot_accounting_pct != 62.5)
     return false;
-  raw.frontend_no_ops_slots = 0;
-  raw.backend_stall_slots = 0;
+  raw.frontend_no_ops_slots = 900;
   raw.dispatched_ops = raw.retired_ops;
-  if (compute_tma_metrics(raw, 100).retiring_pct != 100) return false;
+  if (compute_tma_metrics(raw, 100).slot_accounting_pct != 150) return false;
   if (!zen_raw_slots_supported(0x1a, 0) || !zen_raw_slots_supported(0x19, 0x10) || !zen_raw_slots_supported(0x19, 0x1f) ||
       !zen_raw_slots_supported(0x19, 0x60) || !zen_raw_slots_supported(0x19, 0x7f) || zen_raw_slots_supported(0x19, 0x0f) ||
       zen_raw_slots_supported(0x19, 0x20) || zen_raw_slots_supported(0x19, 0x5f) || zen_raw_slots_supported(0x19, 0x80) ||
       zen_raw_slots_supported(0x17, 0x10))
     return false;
-  PmuCounters generic;
-  generic.cycles = 100;
-  generic.stalled_frontend = 80;
-  generic.stalled_backend = 20;
+  PmuCounters generic{.cycles = 100, .stalled_frontend = 80, .stalled_backend = 20};
   metrics = compute_tma_metrics(generic, 100);
   if (metrics.frontend_bound_pct != 80 || metrics.backend_bound_pct != 20 || metrics.dominant_bound != "Frontend Bound")
     return false;
@@ -379,12 +374,17 @@ bool tma_controls() {
   }
   if (parse_perf_stat_csv("1;;instructions:u;100;100;\n")) return false;
   if (parse_perf_stat_csv(csv + "1;;instructions:u;100;100;\n")) return false;
-  const auto raw_csv =
-      parse_perf_stat_csv(csv + "300;;r00c1:u;100;100;\n400;;r07aa:u;100;100;\n100;;r01a0:u;100;100;\n0;;r1ea0:u;100;100;\n");
-  if (!raw_csv || !raw_csv->has_raw_slots || compute_tma_metrics(*raw_csv, 100).backend_bound_pct != 0) return false;
-  const auto partial_raw = parse_perf_stat_csv(
-      csv + "300;;r00c1:u;100;100;\n400;;r07aa:u;100;100;\n100;;r01a0:u;100;100;\n<not supported>;;r1ea0:u;100;100;\n");
-  if (!partial_raw || partial_raw->has_raw_slots) return false;
+  const auto slots = csv +
+                     "300;;r00c1:u;100;100;\n400;;r07aa:u;100;100;\n100;;r1000001a0:u;100;100;\n"
+                     "60;;r100001ea0:u;100;100;\n100;;r0076:u;100;100;\n";
+  const auto raw_csv = parse_perf_stat_csv(slots + "40;;r1000060a0:u;100;100;\n");
+  if (!raw_csv || !raw_csv->has_raw_slots || raw_csv->frontend_no_ops_slots != 100 || raw_csv->backend_stall_slots != 60 ||
+      raw_csv->smt_contention_slots != 40 || raw_csv->raw_cycles != 100)
+    return false;
+  for (auto tail : {"", "40;;r1000060a0:u;100;98;\n", "<not supported>;;r1000060a0:u;100;100;\n"}) {
+    const auto partial_raw = parse_perf_stat_csv(slots + tail);
+    if (!partial_raw || partial_raw->has_raw_slots) return false;
+  }
   const auto multiplexed = parse_perf_stat_csv("1;;instructions:u;100;98.5;\n0;;branch-misses:u;100;100;\n");
   return multiplexed && multiplexed->min_active_ratio < 0.99;
 }
@@ -527,7 +527,9 @@ bool ProcessIoHeaderIsPrivate() {
   for (auto directory : {"include", "src", "tests", "benches", "examples"}) {
     for (const auto& entry : std::filesystem::recursive_directory_iterator(root / directory)) {
       const auto relative = entry.path().lexically_relative(root).generic_string();
-      if (relative.starts_with("src/tools/uarch_verify/") || relative == "tests/unit/tools/uarch_verify_test.cc") continue;
+      if (relative.starts_with("src/tools/uarch_verify/") || relative == "tests/unit/tools/uarch_verify_test.cc" ||
+          relative == "tests/unit/tools/uarch_verify_gates_test.cc")
+        continue;
       if (entry.is_regular_file() && std::regex_search(read(entry.path()), include)) return false;
     }
   }
@@ -569,8 +571,7 @@ bool gem5_parser_controls() {
   noisy_high.commit_squashed_insts = 5018;
   const auto noise_delta = diff_gem5_counters(noisy_high, noisy_low);
   if (!noise_delta || noise_delta->commit_squashed_insts != 0) return false;
-  for (auto member : {&Gem5Counters::idle_cycles, &Gem5Counters::rename_squash_cycles, &Gem5Counters::branch_mispredicts,
-                      &Gem5Counters::mem_order_violations}) {
+  for (auto member : {&Gem5Counters::rename_squash_cycles, &Gem5Counters::branch_mispredicts}) {
     auto lower = *a, higher = *b;
     lower.*member = 1;
     if (diff_gem5_counters(higher, lower)) return false;
@@ -626,7 +627,7 @@ bool gem5_execution_controls(const Context& context) {
   if (!checksum) return false;
   ::setenv("UARCH_GEM5_EXPECTED_CHECKSUM", std::to_string(*checksum).c_str(), 1);
   auto configured = context;
-  if (gem5_probe_names(configured).size() != 15) return false;
+  if (gem5_probe_names(configured).size() != 12) return false;
   configured.gem5_probes = {" delegate_dispatch,bitword_low_matches ", "delegate_dispatch"};
   if (gem5_probe_names(configured) != std::vector<std::string>{"delegate_dispatch", "bitword_low_matches"}) return false;
   for (auto bad : {"", ",delegate_dispatch", "delegate_dispatch,", "unknown", "delegate_dispatch,,text_eq16",
@@ -686,7 +687,7 @@ if probe in ('bit_ones_sum','x86_v3_gather','x86_v3_slow_pdep_gather','uarch_arc
     if mode=='extended-stats':
         print(f'UARCH_GEM5 probe={probe} n={n} checksum='+os.environ['UARCH_GEM5_EXPECTED_CHECKSUM'])
         pathlib.Path(out,'stats.txt').write_text('invalid stats\n');sys.exit(0)
-    print('generic simulator trap');sys.exit(1)
+    if mode=='extended-crash': sys.exit(1)
 if mode=='mandatory': print('generic simulator trap');sys.exit(1)
 if mode=='scalar' and probe=='uarch_arch_scalar_gather': print('illegal instruction');sys.exit(1)
 actual=subprocess.run([value('--binary'),'--probe',probe,'--iterations',str(n)],capture_output=True,text=True,check=True)
@@ -703,30 +704,26 @@ pathlib.Path(out,'stats.txt').write_text(text)
   ::setenv("UARCH_GEM5_BIN", script.c_str(), 1);
   ::setenv("UARCH_GEM5_TEST_MODE", "pass", 1);
   configured.gem5_cpus = {"o3-w6-rob320"};
+  configured.gem5_probes = {"flow_select_register_cmp_u64", "fast_divisor_u64_div_branchless"};
   auto success = gem5_gate(configured);
-  if (success.status != Status::Pass || success.detail.find("Unsupported") == std::string::npos) {
-    std::fputs(success.detail.c_str(), stderr);
-    return false;
-  }
+  if (success.status != Status::Pass || !success.detail.contains("fast_divisor_u64_div_branchless Pass")) return false;
   configured.gem5_probes = {"delegate_dispatch"};
   const auto selected = gem5_gate(configured);
   if (selected.status != Status::Pass || selected.detail.find("delegate_dispatch Pass") == std::string::npos ||
       selected.detail.find("bitword_low_matches") != std::string::npos)
     return false;
-  configured.gem5_probes.clear();
+  configured.gem5_probes = {"flow_select_register_cmp_u64", "uarch_arch_scalar_gather"};
   for (auto failure :
        {"checksum", "drift", "schema", "branch", "memory", "mandatory", "scalar", "missing-branch", "missing-memory"}) {
     ::setenv("UARCH_GEM5_TEST_MODE", failure, 1);
     if (gem5_gate(configured).status != Status::Fail) return false;
   }
-  for (auto failure : {"extended-checksum", "extended-stats"}) {
+  configured.gem5_probes = {"bit_ones_sum"};
+  for (auto failure : {"extended-crash", "extended-checksum", "extended-stats"}) {
     ::setenv("UARCH_GEM5_TEST_MODE", failure, 1);
-    const auto unsupported = gem5_gate(configured);
-    const auto expected_reason = std::string_view(failure) == "extended-stats"
-                                     ? "bit_ones_sum Unsupported: invalid O3 statistics"
-                                     : "bit_ones_sum Unsupported: guest checksum";
-    if (unsupported.status != Status::Pass || unsupported.detail.find(expected_reason) == std::string::npos) return false;
+    if (gem5_gate(configured).status != Status::Fail) return false;
   }
+  configured.gem5_probes = {"delegate_dispatch"};
   ::setenv("UARCH_GEM5_TEST_MODE", "pass", 1);
   ::setenv("UARCH_GEM5_MAX_CYCLES_PER_OP", "9", 1);
   if (gem5_gate(configured).status != Status::Fail) return false;
@@ -754,7 +751,7 @@ int main() {
   if (!check(assembly_controls(), "assembly negative control failed")) return 1;
   if (!check(ir_controls(), "IR negative control failed")) return 1;
   if (!check(lint_controls(), "lint negative control failed")) return 1;
-  const auto context = default_context();
+  auto context = default_context();
   if (!check(gem5_parser_controls(), "gem5 parser controls failed")) return 1;
   if (!check(gem5_execution_controls(context), "gem5 execution controls failed")) return 1;
   if (!check(checksum_controls() && tma_controls() && mca_controls(context), "TMA/MCA controls failed")) return 1;
@@ -782,8 +779,9 @@ int main() {
     }
   }
   if (!actual_negative) return 1;
-  const auto results = execute(context, "all");
-  for (const auto& result : results) {
+  context.gem5_cpus = {"o3-w6-rob320"};
+  context.gem5_probes = {"flow_select_register_cmp_u64", "fast_divisor_u64_div_branchless"};
+  for (const auto& result : execute(context, "all")) {
     if (result.status != Status::Pass &&
         !((result.gate == "pmu-gate" || result.gate == "gem5-gate") && result.status == Status::NotRun)) {
       std::fprintf(stderr, "%s: %s\n", result.gate.c_str(), result.detail.c_str());

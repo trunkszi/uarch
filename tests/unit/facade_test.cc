@@ -24,6 +24,8 @@ int main() {
   static_assert(std::is_same_v<WidePolicy, uarch::detect::WidePolicy>);
   static_assert(std::is_same_v<ExecutionDomainPolicy, uarch::detect::ExecutionDomainPolicy>);
   static_assert(std::is_same_v<UnknownPdep, uarch::detect::UnknownPdep>);
+  auto outcome = detect_with_evidence({WidePolicy::Auto});
+  if (!outcome || outcome->degraded_to_scalar != (outcome->evidence == DomainEvidence::UnverifiedFallback)) return 14;
   auto host = detect();
   if (host && !uarch::tiers::as_str(host->id())) return 4;
   if (FixedAscii<8>::from_truncating("name").as_string_view() != "name") return 5;
@@ -31,7 +33,7 @@ int main() {
   if (saturating_add(std::uint64_t{4}, std::uint64_t{5}) != 9 || checked_mul(3, 4) != 12) return 7;
   if (!eager_all(true, true) || eager_any(false, false) || select(predicate(true), 1, 2) != 1) return 8;
   freestanding::inplace_vector<int, 2> small;
-  if (!small.try_resize(1, 9) || small.front() != 9) return 9;
+  if (!small.try_resize(1, 9) || *small.data() != 9) return 9;
   constexpr auto kLanes = vec<std::uint32_t, 4>::from_array(std::array<std::uint32_t, 4>{1, 2, 3, 4});
   static_assert(reduce_min(kLanes) == 1 && reduce_max(kLanes) == 4);
   constexpr auto kMask = BitWord<Header>::flag_mask<^^Header::ready>();
