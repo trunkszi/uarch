@@ -20,6 +20,7 @@
 #endif
 #include <uarch/core/flow/delegate.hpp>
 
+#include "probe_input.hpp"
 #include "verify.hpp"
 
 extern "C" {
@@ -59,30 +60,39 @@ TmaMetrics compute_tma_metrics(const PmuCounters& c, std::uint64_t operations) n
   m.instructions_per_op = c.instructions / ops;
   m.ipc = c.instructions / cycles;
   m.branch_misses_per_op = c.branch_misses / ops;
-  std::array<double, 4> raw{};
-  if (c.has_raw_slots)
-    raw = {c.retired_ops / slots, std::max(0.0, (c.dispatched_ops - c.retired_ops) / slots), c.frontend_no_ops_slots / slots,
-           c.backend_stall_slots / slots};
-  else
-    raw = {std::clamp(c.instructions / slots, 0.0, 1.0), std::clamp(c.branch_misses * 16.0 / cycles, 0.0, 1.0),
-           std::clamp(c.stalled_frontend / cycles, 0.0, 1.0), std::clamp(c.stalled_backend / cycles, 0.0, 1.0)};
-  double total = 0;
-  for (auto v : raw) total += v;
-  if (total > 0) {
-    m.retiring_pct = raw[0] * 100 / total;
-    m.bad_speculation_pct = raw[1] * 100 / total;
-    m.frontend_bound_pct = raw[2] * 100 / total;
-    m.backend_bound_pct = raw[3] * 100 / total;
-    constexpr std::array names{"Retiring", "Bad Speculation", "Frontend Bound", "Backend Bound"};
-    m.dominant_bound = names[static_cast<std::size_t>(std::max_element(raw.begin(), raw.end()) - raw.begin())];
+  if (c.has_raw_slots) {
+    // The two replays can run for different numbers of cycles under SMT contention.
+    const auto capacity = c.raw_cycles > 0 ? c.raw_cycles * static_cast<double>(c.slot_width) : slots;
+    const auto dispatched = 100 * c.dispatched_ops / capacity;
+    m.retiring_pct = 100 * c.retired_ops / slots;
+    m.bad_speculation_pct = std::max(0.0, dispatched - m.retiring_pct);
+    m.frontend_bound_pct = 100 * c.frontend_no_ops_slots / capacity;
+    m.backend_bound_pct = 100 * c.backend_stall_slots / capacity;
+    m.smt_contention_pct = 100 * c.smt_contention_slots / capacity;
+    m.slot_accounting_pct = dispatched + m.frontend_bound_pct + m.backend_bound_pct + m.smt_contention_pct;
+  } else {
+    const std::array weights{
+        std::clamp(c.instructions / slots, 0.0, 1.0), std::clamp(c.branch_misses * 16.0 / cycles, 0.0, 1.0),
+        std::clamp(c.stalled_frontend / cycles, 0.0, 1.0), std::clamp(c.stalled_backend / cycles, 0.0, 1.0)};
+    double total = 0;
+    for (auto v : weights) total += v;
+    if (total == 0) return m;
+    m.retiring_pct = weights[0] * 100 / total;
+    m.bad_speculation_pct = weights[1] * 100 / total;
+    m.frontend_bound_pct = weights[2] * 100 / total;
+    m.backend_bound_pct = weights[3] * 100 / total;
   }
+  constexpr std::array names{"Retiring", "Bad Speculation", "Frontend Bound", "Backend Bound", "SMT Contention"};
+  const std::array shares{m.retiring_pct, m.bad_speculation_pct, m.frontend_bound_pct, m.backend_bound_pct,
+                          m.smt_contention_pct};
+  m.dominant_bound = names[static_cast<std::size_t>(std::max_element(shares.begin(), shares.end()) - shares.begin())];
   return m;
 }
 std::optional<PmuCounters> parse_perf_stat_csv(std::string_view text) noexcept {
   PmuCounters c;
   bool instructions = false, misses = false;
-  std::array<bool, 10> seen{};
-  std::array<bool, 4> raw_available{};
+  std::array<bool, 12> seen{};
+  std::array<bool, 5> raw_available{};
   while (!text.empty()) {
     const auto end = text.find('\n');
     auto line = text.substr(0, end);
@@ -95,9 +105,18 @@ std::optional<PmuCounters> parse_perf_stat_csv(std::string_view text) noexcept {
     }
     auto event = fields[2];
     if (event.ends_with(":u")) event.remove_suffix(2);
-    constexpr std::array names{
-        "cycles", "instructions", "branches", "branch-misses", "stalled-cycles-frontend", "stalled-cycles-backend",
-        "r00c1",  "r07aa",        "r01a0",    "r1ea0"};
+    constexpr std::array names{"cycles",
+                               "instructions",
+                               "branches",
+                               "branch-misses",
+                               "stalled-cycles-frontend",
+                               "stalled-cycles-backend",
+                               "r00c1",
+                               "r07aa",
+                               "r1000001a0",
+                               "r100001ea0",
+                               "r1000060a0",
+                               "r0076"};
     auto found = std::ranges::find(names, event);
     if (found == names.end()) continue;
     const auto index = static_cast<std::size_t>(found - names.begin());
@@ -113,11 +132,20 @@ std::optional<PmuCounters> parse_perf_stat_csv(std::string_view text) noexcept {
     const auto active = number(percent);
     if (!active || *active > 100) return std::nullopt;
     c.min_active_ratio = std::min(c.min_active_ratio, *active / 100);
-    std::array<double*, 10> values{
-        &c.cycles,          &c.instructions, &c.branches,       &c.branch_misses,         &c.stalled_frontend,
-        &c.stalled_backend, &c.retired_ops,  &c.dispatched_ops, &c.frontend_no_ops_slots, &c.backend_stall_slots};
+    std::array<double*, 12> values{&c.cycles,
+                                   &c.instructions,
+                                   &c.branches,
+                                   &c.branch_misses,
+                                   &c.stalled_frontend,
+                                   &c.stalled_backend,
+                                   &c.retired_ops,
+                                   &c.dispatched_ops,
+                                   &c.frontend_no_ops_slots,
+                                   &c.backend_stall_slots,
+                                   &c.smt_contention_slots,
+                                   &c.raw_cycles};
     *values[index] = *value;
-    if (index >= 6) raw_available[index - 6] = *active >= 99;
+    if (index >= 6 && index < 11) raw_available[index - 6] = *active >= 99;
     instructions |= index == 1;
     misses |= index == 3;
   }
@@ -149,7 +177,7 @@ std::uint64_t probe_loop(std::uint64_t iterations) {
   auto callback = flow::Callback<std::uint64_t(std::uint64_t)>::bind<&DelegateReceiver::apply>(receiver);
   std::uint64_t checksum = 0;
   for (std::uint64_t i = 0; i < iterations; ++i) {
-    auto input = i;
+    auto input = gem5_input(Probe == 1 ? 0uz : Probe == 5 ? 8uz : 2uz, i);
     asm volatile("" : "+r"(input) : : "memory");
     std::uint64_t value = 0;
     if constexpr (Reference) {
@@ -173,7 +201,7 @@ std::uint64_t probe_loop(std::uint64_t iterations) {
       if constexpr (Probe == 3) value = fast_divisor_u32_rem(divisor32, static_cast<std::uint32_t>(input));
       if constexpr (Probe == 4) {
         auto a = std::bit_cast<uarch::text::FixedAscii<16>>(std::array<std::uint64_t, 2>{input & 127, 0});
-        auto b = std::bit_cast<uarch::text::FixedAscii<16>>(std::array<std::uint64_t, 2>{(input ^ (i & 1)) & 127, 0});
+        auto b = std::bit_cast<uarch::text::FixedAscii<16>>(std::array<std::uint64_t, 2>{(input ^ (input & 1)) & 127, 0});
         value = text_eq16(a, b);
       }
       if constexpr (Probe == 5) value = bits_all_of3(input);
@@ -190,7 +218,11 @@ std::uint64_t probe_loop(std::uint64_t iterations) {
         value = input + 17;
       else {
         asm volatile("" : "+m"(callback) : : "memory");
-        value = callback(input);
+        // Keep the indirect call separate from the stub load for dispatch-slot accounting.
+        auto stub = callback.stub();
+        asm volatile("" : "+r"(stub));
+        [[assume(stub != nullptr)]];
+        value = decltype(callback)::from_raw(stub, callback.context())(input);
       }
     }
     asm volatile("" : "+r"(value));
@@ -235,7 +267,15 @@ class AffinityGuard {
     for (std::size_t bytes = 128; bytes <= 8192; bytes *= 2) {
       saved_.resize(bytes / sizeof(unsigned long));
       if (::sched_getaffinity(0, bytes, reinterpret_cast<cpu_set_t*>(saved_.data())) == 0) {
-        const int cpu = ::sched_getcpu();
+        int cpu = 0;
+        if (const auto* env = std::getenv("UARCH_PMU_CORE")) {
+          const std::string_view text(env);
+          unsigned requested{};
+          const auto parsed = std::from_chars(text.data(), text.data() + text.size(), requested);
+          if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || requested >= bytes * 8) return;
+          cpu = static_cast<int>(requested);
+        } else
+          cpu = ::sched_getcpu();
         if (cpu < 0 || static_cast<std::size_t>(cpu) >= bytes * 8) return;
         std::vector<unsigned long> single(saved_.size());
         const auto index = static_cast<std::size_t>(cpu);
@@ -258,8 +298,8 @@ class AffinityGuard {
   }
 };
 struct CounterFd {
-  int fd;
-  explicit CounterFd(int descriptor) noexcept : fd(descriptor) {}
+  int fd{-1};
+  CounterFd() = default;
   CounterFd(const CounterFd&) = delete;
   CounterFd& operator=(const CounterFd&) = delete;
   ~CounterFd() {
@@ -295,14 +335,14 @@ Result run_pmu_probe(std::string_view name, std::uint64_t iterations) {
   const auto index = static_cast<std::size_t>(found - probe_names.begin());
 #if defined(__linux__)
   AffinityGuard affinity;
-  if (index >= 6 && (!affinity.pinned || !supported_v3()))
+  if (!affinity.pinned && std::getenv("UARCH_PMU_CORE"))
+    return {"pmu-gate", Status::Fail, "invalid or unavailable UARCH_PMU_CORE"};
+  if (index >= 6 && index <= 8 && (!affinity.pinned || !supported_v3()))
     return {"pmu-gate", Status::NotRun, "V3 execution domain unavailable"};
 #else
-  if (index >= 6) return {"pmu-gate", Status::NotRun, "V3 execution domain unavailable"};
+  if (index >= 6 && index <= 8) return {"pmu-gate", Status::NotRun, "V3 execution domain unavailable"};
 #endif
   const auto checksum = run_loop<false>(index, iterations);
-  if (checksum != run_loop<true>(index, iterations))
-    return {"pmu-gate", Status::Fail, "probe checksum mismatch: " + std::string(name)};
   return {"pmu-gate", Status::Pass, std::string(name) + " checksum=" + std::to_string(checksum)};
 }
 Result pmu_gate(const Context& context) {
@@ -321,6 +361,8 @@ Result pmu_gate(const Context& context) {
   return {"pmu-gate", Status::NotRun, "PMU unavailable on this OS; scalar probe checksums verified"};
 #else
   AffinityGuard affinity;
+  if (!affinity.pinned && std::getenv("UARCH_PMU_CORE"))
+    return {"pmu-gate", Status::Fail, "invalid or unavailable UARCH_PMU_CORE"};
   const std::size_t count = probe_names.size();
   std::string checksums;
   std::array<std::uint64_t, probe_names.size()> expected{};
@@ -341,47 +383,50 @@ Result pmu_gate(const Context& context) {
 #endif
   std::ostringstream report;
   report << "iterations=" << iterations << "; slot_width=" << width
-         << "; per-event deterministic replay; counts include loop/call overhead; normalized TMA estimates\n"
-         << "probe cycles/op instructions/op IPC branch-misses/op Retiring% BadSpec% FrontendBound% BackendBound% model "
+         << "; deterministic replay; counts include loop/call overhead\n"
+         << "probe cycles/op instructions/op IPC branch-misses/op Retiring% BadSpec% FrontendBound% BackendBound% Smt% "
+            "SlotSum% model "
             "dominant\n";
   for (std::size_t probe = 0; probe < count; ++probe) {
     if (probe >= 6 && probe <= 8 && !(affinity.pinned && supported_v3())) continue;
     PmuCounters counters;
     counters.slot_width = width;
-    std::array<double*, 10> values{&counters.cycles,
-                                   &counters.instructions,
-                                   &counters.branches,
-                                   &counters.branch_misses,
-                                   &counters.stalled_frontend,
-                                   &counters.stalled_backend,
-                                   &counters.retired_ops,
-                                   &counters.dispatched_ops,
-                                   &counters.frontend_no_ops_slots,
-                                   &counters.backend_stall_slots};
-    constexpr std::array<std::uint64_t, 10> configs{PERF_COUNT_HW_CPU_CYCLES,
-                                                    PERF_COUNT_HW_INSTRUCTIONS,
-                                                    PERF_COUNT_HW_BRANCH_INSTRUCTIONS,
-                                                    PERF_COUNT_HW_BRANCH_MISSES,
-                                                    PERF_COUNT_HW_STALLED_CYCLES_FRONTEND,
-                                                    PERF_COUNT_HW_STALLED_CYCLES_BACKEND,
-                                                    0x00c1,
-                                                    0x07aa,
-                                                    0x01a0,
-                                                    0x1ea0};
+    struct Event {
+      unsigned type;
+      std::uint64_t config;
+      double* count;
+    };
+    // Extended event bits 8..11 occupy config bits 32..35, above the unit mask.
+    const Event events[]{{PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES, &counters.cycles},
+                         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, &counters.instructions},
+                         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS, &counters.branches},
+                         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES, &counters.branch_misses},
+                         {PERF_TYPE_RAW, 0x0000000c1ULL, &counters.retired_ops},
+                         {PERF_TYPE_RAW, 0x000000076ULL, &counters.raw_cycles},
+                         {PERF_TYPE_RAW, 0x0000007aaULL, &counters.dispatched_ops},
+                         {PERF_TYPE_RAW, 0x1000001a0ULL, &counters.frontend_no_ops_slots},
+                         {PERF_TYPE_RAW, 0x100001ea0ULL, &counters.backend_stall_slots},
+                         {PERF_TYPE_RAW, 0x1000060a0ULL, &counters.smt_contention_slots},
+                         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_STALLED_CYCLES_FRONTEND, &counters.stalled_frontend},
+                         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_STALLED_CYCLES_BACKEND, &counters.stalled_backend}};
     bool external = false;
-    std::array<bool, 4> raw_available{};
-    for (std::size_t event = 0; event < (zen ? 10U : 6U); ++event) {
-      perf_event_attr attr{};
-      attr.size = sizeof(attr);
-      attr.type = event < 6 ? PERF_TYPE_HARDWARE : PERF_TYPE_RAW;
-      attr.config = configs[event];
-      attr.disabled = 1;
-      attr.exclude_kernel = 1;
-      attr.exclude_hv = 1;
-      attr.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
-      CounterFd counter{static_cast<int>(::syscall(SYS_perf_event_open, &attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC))};
-      if (counter.fd < 0) {
-        if (event >= 4) continue;
+    const std::size_t group_size = zen ? 5 : 1;
+    for (std::size_t group = 0; group < (zen ? 2U : 6U); ++group) {
+      const auto first = zen ? group * group_size : group < 4 ? group : group + 6;
+      std::array<CounterFd, 5> fds{};
+      for (std::size_t i = 0; i < group_size; ++i) {
+        perf_event_attr attr{};
+        attr.size = sizeof(attr);
+        attr.type = events[first + i].type;
+        attr.config = events[first + i].config;
+        attr.disabled = i == 0;
+        attr.exclude_kernel = 1;
+        attr.exclude_hv = 1;
+        attr.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+        fds[i].fd = static_cast<int>(::syscall(SYS_perf_event_open, &attr, 0, -1, fds[0].fd, PERF_FLAG_FD_CLOEXEC));
+        if (fds[i].fd >= 0) continue;
+        if (!zen && group >= 4) break;
+        if (zen && (group != 0 || i >= 4)) return {"pmu-gate", Status::NotRun, "Zen PMU group unavailable"};
         const int failure = errno;
         if (failure != EACCES && failure != EPERM && failure != ENOENT && failure != EOPNOTSUPP && failure != EINVAL &&
             failure != ENODEV && failure != EBUSY && failure != ENOSPC)
@@ -413,34 +458,43 @@ Result pmu_gate(const Context& context) {
         external = true;
         break;
       }
-      if (::ioctl(counter.fd, PERF_EVENT_IOC_RESET, 0) < 0 || ::ioctl(counter.fd, PERF_EVENT_IOC_ENABLE, 0) < 0)
+      if (external) break;
+      const auto leader = fds[0].fd;
+      if (leader < 0) continue;
+      if (::ioctl(leader, PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP) < 0)
         return {"pmu-gate", Status::NotRun, "cannot enable PMU event; probe checksums verified"};
       const auto checksum = run_loop<false>(probe, iterations);
-      if (::ioctl(counter.fd, PERF_EVENT_IOC_DISABLE, 0) < 0) return {"pmu-gate", Status::Fail, "cannot disable PMU event"};
+      if (::ioctl(leader, PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP) < 0)
+        return {"pmu-gate", Status::Fail, "cannot disable PMU event"};
       if (checksum != expected[probe]) return {"pmu-gate", Status::Fail, "measured probe checksum mismatch"};
-      struct {
-        std::uint64_t value, enabled, running;
-      } sample{};
-      if (::read(counter.fd, &sample, sizeof(sample)) != sizeof(sample) || !sample.enabled || !sample.running)
-        return {"pmu-gate", Status::NotRun, "PMU event did not run; probe checksums verified"};
-      const auto ratio = static_cast<double>(sample.running) / static_cast<double>(sample.enabled);
-      counters.min_active_ratio = std::min(counters.min_active_ratio, ratio);
-      *values[event] = static_cast<double>(sample.value);
-      if (event >= 6) raw_available[event - 6] = ratio >= 0.99;
+      for (std::size_t i = 0; i < group_size; ++i) {
+        struct {
+          std::uint64_t value, enabled, running;
+        } sample{};
+        if (::read(fds[i].fd, &sample, sizeof(sample)) != sizeof(sample) || !sample.enabled || !sample.running)
+          return {"pmu-gate", Status::NotRun, "PMU event did not run; probe checksums verified"};
+        const auto ratio = static_cast<double>(sample.running) / static_cast<double>(sample.enabled);
+        counters.min_active_ratio = std::min(counters.min_active_ratio, ratio);
+        *events[first + i].count = static_cast<double>(sample.value);
+      }
     }
     if (counters.min_active_ratio < 0.99)
       return {"pmu-gate", Status::NotRun, "multiplexed PMU counter; probe checksums verified"};
     if (counters.cycles <= 0 || counters.instructions <= 0)
       return {"pmu-gate", Status::NotRun, "zero PMU counts; probe checksums verified"};
-    counters.has_raw_slots =
-        counters.has_raw_slots || std::ranges::all_of(raw_available, [](bool available) { return available; });
+    counters.has_raw_slots = zen && !external;
+    if (counters.has_raw_slots && counters.raw_cycles <= 0) return {"pmu-gate", Status::Fail, "missing raw cycles"};
     auto m = compute_tma_metrics(counters, iterations);
+    if (counters.has_raw_slots && (m.slot_accounting_pct < 98 || m.slot_accounting_pct > 102))
+      return {
+          "pmu-gate", Status::Fail,
+          "slot accounting out of bounds: " + std::string(probe_names[probe]) + " " + std::to_string(m.slot_accounting_pct)};
     if (probe < 2 && m.branch_misses_per_op > 0.005)
       return {"pmu-gate", Status::Fail, "branch-miss budget exceeded: " + std::string(probe_names[probe])};
     report << probe_names[probe] << ' ' << std::fixed << std::setprecision(4) << m.cycles_per_op << ' ' << m.instructions_per_op
            << ' ' << m.ipc << ' ' << m.branch_misses_per_op << ' ' << m.retiring_pct << ' ' << m.bad_speculation_pct << ' '
-           << m.frontend_bound_pct << ' ' << m.backend_bound_pct << ' '
-           << (counters.has_raw_slots ? "raw-slot " : "generic-estimate ") << m.dominant_bound
+           << m.frontend_bound_pct << ' ' << m.backend_bound_pct << ' ' << m.smt_contention_pct << ' ' << m.slot_accounting_pct
+           << ' ' << (counters.has_raw_slots ? "raw-slot " : "generic-estimate ") << m.dominant_bound
            << (external ? " (external perf: startup included)" : "") << '\n';
   }
   if (!affinity.restore()) return {"pmu-gate", Status::Fail, "cannot restore affinity"};

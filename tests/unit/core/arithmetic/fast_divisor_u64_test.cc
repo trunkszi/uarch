@@ -3,6 +3,7 @@
 #include <limits>
 #include <type_traits>
 #include <uarch/core/arithmetic/fast_divisor_u64.hpp>
+#include <uarch/core/layout/no_padding.hpp>
 
 using uarch::arithmetic::FastDivisorU64;
 static_assert(std::is_trivially_copyable_v<FastDivisorU64>);
@@ -13,11 +14,15 @@ void check(std::uint64_t n, std::uint64_t d) {
   if (!result) std::abort();
   const auto& divisor = *result;
   const auto [q, r] = divisor.div_rem(n);
+  if (divisor.div_branchless(n) != n / d || divisor.rem_branchless(n) != n % d ||
+      divisor.div_rem_branchless(n) != std::pair{n / d, n % d})
+    std::abort();
   if (q != n / d || r != n % d || divisor.div(n) != q || divisor.rem(n) != r || divisor.is_multiple_of(n) != (r == 0) ||
       divisor.divisor() != d || divisor.is_power_of_two() != ((d & (d - 1)) == 0) || !(divisor == *result))
     std::abort();
 }
 
+static_assert(uarch::layout::NoPadding<FastDivisorU64>);
 static_assert(sizeof(FastDivisorU64) == 24);
 int main() {
   for (const auto fill : {0ULL, ~0ULL}) {

@@ -31,7 +31,7 @@ consteval bool pass_by_value_subobject(std::size_t offset = 0) noexcept {
     for (std::size_t i = 0; i < std::extent_v<U>; ++i)
       if (!pass_by_value_subobject<M>(offset + i * sizeof(M))) return false;
     return true;
-  } else if constexpr (!layout::CallTrivial<U>) {
+  } else if constexpr (!layout::CallTrivial<U> || layout::detail::has_unnamed_bitfield<U>()) {
     return false;
   } else if constexpr (std::is_empty_v<U>) {
     return true;
@@ -47,10 +47,12 @@ consteval bool pass_by_value_subobject(std::size_t offset = 0) noexcept {
     constexpr auto ctx = reflect::unchecked_context();
     template for (constexpr auto m : std::define_static_array(std::meta::nonstatic_data_members_of(^^U, ctx))) {
       if constexpr (std::meta::is_bit_field(m)) {
-        if (static_cast<std::size_t>(std::meta::bit_size_of(m)) > 64) return false;
+        using M = [:std::meta::type_of(m):];
+        constexpr auto width = static_cast<std::size_t>(std::meta::bit_size_of(m));
+        if (offset % alignof(U) != 0 || offset % alignof(M) != 0 || (offset % 8) * 8 + width > 64) return false;
       } else {
         using M = [:std::meta::type_of(m):];
-        if constexpr (!std::is_empty_v<M>) {
+        if constexpr (!std::is_empty_v<M> || layout::detail::has_unnamed_bitfield<M>()) {
           if (!pass_by_value_subobject<M>(offset)) return false;
         }
       }
@@ -74,7 +76,7 @@ consteval bool pass_by_value_subobject(std::size_t offset = 0) noexcept {
         if (width > 0 && (off_bits / 64) != ((off_bits + width - 1) / 64)) return false;
       } else {
         using M = [:std::meta::type_of(m):];
-        if constexpr (!std::is_empty_v<M>) {
+        if constexpr (!std::is_empty_v<M> || layout::detail::has_unnamed_bitfield<M>()) {
           if (!pass_by_value_subobject<M>(offset + reflect::byte_offset(m))) return false;
         }
       }
@@ -180,6 +182,9 @@ struct Signature<R (C::*)(A...) const && noexcept(N)> {
 };
 template <class P>
 struct BoundSignature : Signature<P> {};
+template <class F>
+  requires std::is_class_v<F> && requires { +F{}; }
+struct BoundSignature<F> : BoundSignature<decltype(+F{})> {};
 template <bool N, class R, class First, class... A>
 struct BoundSignature<R (*)(First, A...) noexcept(N)> {
   using type = R(A...) noexcept(N);

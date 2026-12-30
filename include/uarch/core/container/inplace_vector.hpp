@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <limits>
@@ -37,11 +38,21 @@ struct zero_sized {
 /** @brief Live array storage permits constant evaluation and preserves element copy traits. */
 template <class T, std::size_t N>
 struct trivial {
-  // Parenthesized value initialization admits explicit default constructors as well.
-  std::array<T, N> storage_data_ = std::array<T, N>();
+  // A union copies the representation without reading inactive scalar values.
+  // Both paths activate the same array so constexpr objects remain usable at runtime.
+  union Slots {
+    std::array<T, N> values;
+    constexpr Slots() noexcept {
+      if consteval {
+        std::construct_at(std::addressof(values));
+      } else {
+        ::new (static_cast<void*>(std::addressof(values))) std::array<T, N>;
+      }
+    }
+  } slots_;
   smallest_size_t<N> storage_size_{0};
-  [[nodiscard]] constexpr T* storage_data() noexcept { return storage_data_.data(); }
-  [[nodiscard]] constexpr const T* storage_data() const noexcept { return storage_data_.data(); }
+  [[nodiscard]] constexpr T* storage_data() noexcept { return slots_.values.data(); }
+  [[nodiscard]] constexpr const T* storage_data() const noexcept { return slots_.values.data(); }
   [[nodiscard]] constexpr std::size_t storage_size() const noexcept { return storage_size_; }
   constexpr void set_storage_size(std::size_t count) noexcept { storage_size_ = static_cast<smallest_size_t<N>>(count); }
 };
@@ -52,15 +63,16 @@ struct non_trivial {
   smallest_size_t<N> storage_size_;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init) -- inactive slots must remain uninitialized.
   non_trivial() noexcept : storage_size_(0) {}
-  [[nodiscard]] T* storage_data() noexcept { return reinterpret_cast<T*>(storage_data_); }
-  [[nodiscard]] const T* storage_data() const noexcept { return reinterpret_cast<const T*>(storage_data_); }
+  // The byte array implicitly creates the enclosing T[N] array, but not
+  // its non-trivial elements. Only constructed slots may be dereferenced.
+  [[nodiscard]] T* storage_data() noexcept { return *std::launder(reinterpret_cast<T(*)[N]>(storage_data_)); }
+  [[nodiscard]] const T* storage_data() const noexcept { return *std::launder(reinterpret_cast<const T(*)[N]>(storage_data_)); }
   [[nodiscard]] constexpr std::size_t storage_size() const noexcept { return storage_size_; }
   constexpr void set_storage_size(std::size_t count) noexcept { storage_size_ = static_cast<smallest_size_t<N>>(count); }
 };
 template <class T, std::size_t N>
 using storage_for = std::conditional_t<N == 0, zero_sized<T>,
                                        std::conditional_t<detail::kConstexprStorage<T>, trivial<T, N>, non_trivial<T, N>>>;
-struct freestanding_deleted {};
 }  // namespace detail
 
 /** @brief Runtime-free sequence. Checked operations abort on a violated bound; fallible insertion preserves capacity. */
@@ -90,11 +102,11 @@ class inplace_vector : private detail::storage_for<T, N> {
   using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
   constexpr inplace_vector() noexcept
-    requires(N == 0 || detail::kConstexprStorage<T>)
+    requires(N == 0)
   = default;
   // NOLINTNEXTLINE(modernize-use-equals-default) -- user-provided construction avoids value-initializing raw slots.
   constexpr inplace_vector() noexcept
-    requires(N > 0 && !detail::kConstexprStorage<T>)
+    requires(N > 0)
   {}
   constexpr explicit inplace_vector(size_type count) noexcept { resize(count); }
   constexpr inplace_vector(size_type count, const T& value) noexcept { assign(count, value); }
@@ -286,13 +298,13 @@ class inplace_vector : private detail::storage_for<T, N> {
   template <class... Args>
     requires std::constructible_from<T, Args...>
   [[gnu::always_inline]] constexpr reference unchecked_emplace_back(Args&&... args) noexcept {
-    const auto count = size();
-    [[assume(count < N)]];
     if constexpr (N == 0)
       std::abort();
     else {
-      auto* result = std::construct_at(this->storage_data() + size(), std::forward<Args>(args)...);
-      this->set_storage_size(size() + 1);
+      const auto count = size();
+      [[assume(count < N)]];
+      auto* result = std::construct_at(this->storage_data() + count, std::forward<Args>(args)...);
+      this->set_storage_size(count + 1);
       return *result;
     }
   }
@@ -396,7 +408,7 @@ class inplace_vector : private detail::storage_for<T, N> {
   constexpr iterator erase(const_iterator position) noexcept {
     const auto index = index_of(position);
     if (index == size()) std::abort();
-    return erase(position, position + 1);
+    return erase(offset(index), offset(index + 1));
   }
   constexpr iterator erase(const_iterator first, const_iterator last) noexcept {
     const auto from = index_of(first), to = index_of(last);
@@ -473,7 +485,7 @@ class inplace_vector : private detail::storage_for<T, N> {
       if (position != nullptr) std::abort();
       return 0;
     } else {
-      if (position < begin() || position > end()) std::abort();
+      if (std::less<const T*>{}(position, begin()) || std::less<const T*>{}(end(), position)) std::abort();
       return static_cast<size_type>(position - begin());
     }
   }
@@ -493,57 +505,99 @@ constexpr typename inplace_vector<T, N>::size_type erase_if(inplace_vector<T, N>
 }
 
 namespace freestanding {
-/** @brief Explicit opt-in subset that forbids unbounded checked construction and insertion. */
+/// Composition prevents access to checked operations through a base reference.
 template <class T, std::size_t N>
-class inplace_vector : public container::inplace_vector<T, N> {
+class inplace_vector {
   using Base = container::inplace_vector<T, N>;
+  Base values_;
 
  public:
-  inplace_vector() noexcept = default;
-  inplace_vector(const inplace_vector&) noexcept = default;
-  inplace_vector(inplace_vector&&) noexcept = default;
-  inplace_vector& operator=(const inplace_vector&) noexcept = default;
-  inplace_vector& operator=(inplace_vector&&) noexcept = default;
+  using value_type = T;
+  using allocator_type = void;
+  using size_type = std::size_t;
+  using difference_type = std::ptrdiff_t;
+  using reference = T&;
+  using const_reference = const T&;
+  using pointer = T*;
+  using const_pointer = const T*;
+  using iterator = T*;
+  using const_iterator = const T*;
+  using reverse_iterator = std::reverse_iterator<iterator>;
+  using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+  // A defaulted constructor would zero the entire storage on value-initialization.
+  constexpr inplace_vector() noexcept : values_() {}
+  [[nodiscard]] constexpr pointer data() noexcept { return values_.data(); }
+  [[nodiscard]] constexpr const_pointer data() const noexcept { return values_.data(); }
+  [[nodiscard]] constexpr iterator begin() noexcept { return values_.begin(); }
+  [[nodiscard]] constexpr const_iterator begin() const noexcept { return values_.begin(); }
+  [[nodiscard]] constexpr const_iterator cbegin() const noexcept { return values_.cbegin(); }
+  [[nodiscard]] constexpr iterator end() noexcept { return values_.end(); }
+  [[nodiscard]] constexpr const_iterator end() const noexcept { return values_.end(); }
+  [[nodiscard]] constexpr const_iterator cend() const noexcept { return values_.cend(); }
+  [[nodiscard]] constexpr reverse_iterator rbegin() noexcept { return values_.rbegin(); }
+  [[nodiscard]] constexpr const_reverse_iterator rbegin() const noexcept { return values_.rbegin(); }
+  [[nodiscard]] constexpr const_reverse_iterator crbegin() const noexcept { return values_.crbegin(); }
+  [[nodiscard]] constexpr reverse_iterator rend() noexcept { return values_.rend(); }
+  [[nodiscard]] constexpr const_reverse_iterator rend() const noexcept { return values_.rend(); }
+  [[nodiscard]] constexpr const_reverse_iterator crend() const noexcept { return values_.crend(); }
+  [[nodiscard]] constexpr size_type size() const noexcept { return values_.size(); }
+  [[nodiscard]] static constexpr size_type capacity() noexcept { return Base::capacity(); }
+  [[nodiscard]] static constexpr size_type max_size() noexcept { return Base::max_size(); }
+  [[nodiscard]] constexpr bool empty() const noexcept { return values_.empty(); }
+  [[nodiscard]] constexpr bool full() const noexcept { return values_.full(); }
+  [[nodiscard]] constexpr bool try_resize(size_type n) noexcept
+    requires std::default_initializable<T>
+  {
+    return values_.try_resize(n);
+  }
+  [[nodiscard]] constexpr bool try_resize(size_type n, const T& value) noexcept
+    requires std::copy_constructible<T>
+  {
+    return values_.try_resize(n, value);
+  }
   template <class... Args>
-  inplace_vector(detail::freestanding_deleted, Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
+    requires std::constructible_from<T, Args...>
+  constexpr pointer try_emplace_back(Args&&... args) noexcept {
+    return values_.try_emplace_back(std::forward<Args>(args)...);
+  }
+  constexpr pointer try_push_back(const T& value) noexcept
+    requires std::is_copy_constructible_v<T>
+  {
+    return values_.try_push_back(value);
+  }
+  constexpr pointer try_push_back(T&& value) noexcept
+    requires std::is_move_constructible_v<T>
+  {
+    return values_.try_push_back(std::move(value));
+  }
   template <class... Args>
-    requires(!(sizeof...(Args) == 1 && (std::is_same_v<std::remove_cvref_t<Args>, inplace_vector> && ...)))
-  inplace_vector(Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  inplace_vector& operator=(std::initializer_list<T>) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  template <class... Args>
-  void assign(Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  template <class R>
-  void assign_range(R&&) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  void at(typename Base::size_type) const =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  template <class... Args>
-  void resize(Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  void reserve(typename Base::size_type) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  template <class... Args>
-  void emplace_back(Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
+    requires std::constructible_from<T, Args...>
+  constexpr reference unchecked_emplace_back(Args&&... args) noexcept {
+    return values_.unchecked_emplace_back(std::forward<Args>(args)...);
+  }
+  constexpr reference unchecked_push_back(const T& value) noexcept
+    requires std::is_copy_constructible_v<T>
+  {
+    return values_.unchecked_push_back(value);
+  }
+  constexpr reference unchecked_push_back(T&& value) noexcept
+    requires std::is_move_constructible_v<T>
+  {
+    return values_.unchecked_push_back(std::move(value));
+  }
+  template <std::ranges::input_range R>
+  constexpr std::ranges::borrowed_iterator_t<R> try_append_range(R&& range) noexcept {
+    return values_.try_append_range(std::forward<R>(range));
+  }
+  constexpr void clear() noexcept { values_.clear(); }
+  constexpr void swap(inplace_vector& other) noexcept { values_.swap(other.values_); }
+  friend constexpr void swap(inplace_vector& a, inplace_vector& b) noexcept { a.swap(b); }
+  constexpr bool operator==(const inplace_vector&) const noexcept = default;
+  constexpr auto operator<=>(const inplace_vector&) const noexcept = default;
   template <class... Args>
   void push_back(Args&&...) =
       delete ("unbounded operation is banned in freestanding mode; use try_push_back or unchecked_push_back");
-  template <class R>
-  void append_range(R&&) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  template <class... Args>
-  void emplace(Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  template <class... Args>
-  void insert(Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
-  template <class... Args>
-  void insert_range(Args&&...) =
-      delete ("unbounded inplace_vector operation is banned in freestanding mode; use try_* or unchecked_*");
 };
 }  // namespace freestanding
 }  // namespace uarch::container

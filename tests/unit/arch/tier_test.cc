@@ -26,5 +26,29 @@ constexpr bool check() {
   }
   return true;
 }
+constexpr bool pruned() {
+  using enum uarch::tiers::TierId;
+  constexpr auto base = uarch::tiers::compiled_tier();
+  auto visitor = []<Arch A>(A) {
+#if defined(__x86_64__)
+    static_assert(A::tier != Aarch64Neon);
+    static_assert(base != X86V4 || A::tier == X86V4);
+    static_assert(base != X86V3 || A::tier != Scalar);
+#else
+    static_assert(A::tier == Aarch64Neon || base == Scalar);
+#endif
+    return A::tier;
+  };
+#if defined(__x86_64__)
+  // A znver5 build promotes even a runtime V3 token to V4.
+  return mint(Scalar).dispatch_pruned(visitor) == base &&
+         mint(X86V3).dispatch_pruned(visitor) == (base == X86V4 ? X86V4 : X86V3) &&
+         mint(X86V3SlowPdep).dispatch_pruned(visitor) == (base == X86V4 ? X86V4 : X86V3SlowPdep) &&
+         mint(X86V4).dispatch_pruned(visitor) == X86V4;
+#else
+  return mint(Scalar).dispatch_pruned(visitor) == base;
+#endif
+}
+static_assert(pruned());
 static_assert(check());
 int main() { return !check(); }

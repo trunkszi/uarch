@@ -40,20 +40,17 @@ __all__ = (
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TOOLCHAINS = ("gcc-glibc", "gcc-musl", "clang-glibc", "clang-musl")
 COMPILERS = {
-    name: "bin/clang++"
-    if name.startswith("clang")
-    else (
-        "bin/x86_64-unknown-linux-musl-g++"
-        if name.endswith("musl")
-        else "bin/x86_64-unknown-linux-gnu-g++"
-    )
-    for name in TOOLCHAINS
+    "gcc-glibc": "bin/x86_64-unknown-linux-gnu-g++",
+    "gcc-musl": "bin/x86_64-unknown-linux-musl-g++",
+    "clang-glibc": "bin/clang++",
+    # The plain driver of this SDK does not find the musl sysroot or libc++.
+    "clang-musl": "bin/x86_64-unknown-linux-musl-clang++",
 }
 C_COMPILERS = {
-    name: compiler.removesuffix("g++") + "gcc"
-    if name.startswith("gcc")
-    else "bin/clang"
-    for name, compiler in COMPILERS.items()
+    "gcc-glibc": "bin/x86_64-unknown-linux-gnu-gcc",
+    "gcc-musl": "bin/x86_64-unknown-linux-musl-gcc",
+    "clang-glibc": "bin/clang",
+    "clang-musl": "bin/x86_64-unknown-linux-musl-clang",
 }
 
 
@@ -470,6 +467,9 @@ def check_toolchain(name: str, root: Path | None = None) -> None:
         # The vcpkg host triplet links both GCC runtimes statically. A plain
         # dynamic hello-world can pass while this actual build contract fails.
         flags.extend(["-static-libgcc", "-static-libstdc++"])
+    elif name == "clang-musl":
+        # A static libc++ does not bring its ABI library. The runtimes match the CMake toolchain.
+        flags.extend(["-lc++abi", "--rtlib=compiler-rt", "--unwindlib=libunwind"])
     wrapper = PROJECT_ROOT / "cmake" / "toolchain" / "wrappers"
     probe_root = PROJECT_ROOT / "build" / ".toolchain-probes"
     probe_root.mkdir(parents=True, exist_ok=True)

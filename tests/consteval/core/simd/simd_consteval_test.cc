@@ -7,6 +7,9 @@ static_assert(uarch::simd::reduce_min(kValues) == 1);
 static_assert(uarch::simd::reduce_max(kValues) == 4);
 static_assert(uarch::simd::find_first_set(kValues >= 3) == 2);
 static_assert(uarch::simd::reduce(uarch::simd::select(kValues < 3, kValues, V{0})) == 3);
+static_assert(kValues.get<1>() == 2 && (kValues > 1).to_bitmask() == 14 && (kValues > 1).get<2>());
+static_assert(reduce_or(kValues) == 7 && reduce_and(kValues) == 0);
+static_assert(reduce_or(uarch::simd::vec<std::uint8_t, 64>{7}) == 7);
 int main() { return 0; }
 template <class T, int N>
 consteval bool ShapeChecks() {
@@ -34,3 +37,9 @@ struct Tier64 {
 };
 static_assert(uarch::simd::native_vec<std::int64_t, Tier32>::size() == 4 &&
               uarch::simd::native_vec<double, Tier64>::size() == 8);
+
+static_assert(ShapeChecks<std::uint32_t, 4>() && ShapeChecks<float, 4>());
+constexpr auto bytes = uarch::simd::vec<std::uint8_t, 64>{9};
+static_assert(reduce_min(bytes) == 9 && reduce_max(bytes) == 9 && reduce_and(bytes) == 9 &&
+              (bytes == 9).to_bitmask() == UINT64_MAX);
+static_assert(reduce(kValues, std::bit_xor<std::int64_t>{}) == 4);

@@ -1,0 +1,133 @@
+{
+  "abi_codegen_matrix": {
+    "tools": {
+      "clang-glibc": "^clang version 21\\.",
+      "gcc-glibc": "\\) 16\\.2\\.",
+      "llvm-objdump": "LLVM version 21\\.",
+      "llvm-nm": "LLVM version 21\\.",
+      "llvm-readobj": "LLVM version 21\\.",
+      "llvm-size": "LLVM version 21\\.",
+      "llvm-mca": "LLVM version 21\\.",
+      "ccache": "^ccache version \\d"
+    },
+    "parameters": {
+      "x86_cpus": ["x86-64", "x86-64-v3", "znver2", "znver4", "x86-64-v4"],
+      "mca_cpus": ["znver4", "znver5", "sapphirerapids"],
+      "cross_abi_shapes": [
+        "RegisterPair",
+        "RegisterSmall",
+        "RegisterCAbi",
+        "HfaPair",
+        "Delegate",
+        "FastDivisorU64",
+        "Empty",
+        "NonTrivialCopy"
+      ],
+      "aarch64_shapes": ["RegisterPair", "FloatPair", "OverAlignedFloat", "EmptyAndDouble", "NuaFloatPair", "Empty"],
+      "branch_weight_probes": ["flow_likely", "flow_unlikely"],
+      "codegen_budgets": {
+        "clang-glibc": {
+          "flow_select_register_cmp_u64": {
+            "max_instructions": 4,
+            "forbidden": ["jcc", "setb", "test"],
+            "max_rthroughput": {"znver4": 0.8, "znver5": 0.8}
+          },
+          "fast_divisor_u64_div_branchless": {
+            "forbidden": ["jcc", "div", "idiv", "call"],
+            "max_rthroughput": {"znver4": 4.4, "sapphirerapids": 5.5}
+          }
+        },
+        "gcc-glibc": {
+          "flow_select_register_cmp_u64": {
+            "max_instructions": 7,
+            "required": ["cmov"],
+            "forbidden": ["jcc"],
+            "max_rthroughput": {"znver4": 1.6, "znver5": 1.6}
+          },
+          "fast_divisor_u64_div_branchless": {
+            "forbidden": ["jcc", "div", "idiv", "call"],
+            "max_rthroughput": {"znver4": 4.4, "sapphirerapids": 5.5}
+          }
+        }
+      }
+    },
+    "cases": {
+      "abi_codegen_matrix.clang_5cpu_asm_ir": {
+        "cpus": 5,
+        "probes_per_cpu": {"min": 74},
+        "contract_violations": 0,
+        "branch_weights_checked": 2,
+        "mca_cpus": 3,
+        "budgeted_probes": 2,
+        "budget_violations": 0
+      },
+      "abi_codegen_matrix.gcc_5cpu_asm": {
+        "cpus": 5,
+        "probes_per_cpu": {"min": 74},
+        "contract_violations": 0,
+        "exception_artifacts": 0,
+        "budgeted_probes": 2,
+        "budget_violations": 0
+      },
+      "abi_codegen_matrix.cross_compiler_abi": {"shapes": 8, "mismatches": 0},
+      "abi_codegen_matrix.aarch64_abi_ir": {"shapes": 6, "mismatches": 0}
+    },
+    "negative_controls": {
+      "abi_codegen_matrix.neg_injected_div_or_spill": {
+        "violation": "codegen_forbidden_opcode_or_spill_caught",
+        "metrics": {"baseline_accepted": 1, "mutants_rejected": {"min": 1}}
+      },
+      "abi_codegen_matrix.neg_wrong_branch_weight": {
+        "violation": "ir_branch_weight_direction_caught",
+        "metrics": {"baseline_accepted": 1, "mutants_rejected": {"min": 1}}
+      }
+    }
+  },
+  "compile_contract": {
+    "tools": {
+      "clang-glibc": "^clang version 21\\.",
+      "gcc-glibc": "\\) 16\\.2\\.",
+      "libc++-headers": "^v1$",
+      "clang-tidy-23": "LLVM version 23\\.",
+      "ccache": "^ccache version \\d"
+    },
+    "parameters": {
+      "parity_families": [
+        "FastDivisorU32",
+        "FastDivisorU64",
+        "BitWord",
+        "BitPattern",
+        "BitPatch",
+        "Bitmap64",
+        "simd::vec",
+        "FixedAscii",
+        "PowerOfTwo",
+        "saturating"
+      ],
+      "compilers": ["clang-glibc", "gcc-glibc"],
+      "headers_without_meta": [
+        "uarch/core/flow/predicate.hpp",
+        "uarch/core/bits/bitmap64.hpp",
+        "uarch/core/arithmetic/power_of_two.hpp",
+        "uarch/core/arithmetic/fast_divisor_u64.hpp",
+        "uarch/core/container/inplace_vector.hpp",
+        "uarch/core/layout/cache_aligned.hpp",
+        "uarch/core/layout/isolated.hpp",
+        "uarch/core/hash.hpp"
+      ],
+      "consumer_targets": ["uarch::uarch", "uarch::freestanding"]
+    },
+    "cases": {
+      "compile_contract.consteval_runtime_parity": {"families": 10, "mismatches": 0},
+      "compile_contract.compile_fail_matrix": {"compilers": 2, "fixtures_per_compiler": {"min": 51}, "unexpected_results": 0},
+      "compile_contract.no_meta_header_purity": {"headers": 8, "diagnostics": 0, "skipped": 0},
+      "compile_contract.install_find_package": {"consumers": 4, "failures": 0}
+    },
+    "negative_controls": {
+      "compile_contract.neg_forged_token_or_padding_escape": {
+        "violation": "compile_contract_rejection_caught",
+        "metrics": {"baseline_accepted": 1, "mutants_rejected": {"min": 1}}
+      }
+    }
+  }
+}

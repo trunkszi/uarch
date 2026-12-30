@@ -23,7 +23,7 @@ class BitOnesView : public std::ranges::view_interface<BitOnesView> {
     using value_type = std::uint32_t;
     using difference_type = std::ptrdiff_t;
     using iterator_concept = std::forward_iterator_tag;
-    using iterator_category = std::forward_iterator_tag;
+    using iterator_category = std::input_iterator_tag;
     constexpr Iterator() noexcept = default;
     explicit constexpr Iterator(std::uint64_t bits) noexcept : remaining_(bits) {}
     [[nodiscard]] constexpr value_type operator*() const noexcept {

@@ -11,20 +11,21 @@ struct Gather {
     return a.bit_gather(v, m);
   }
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t operator()(X86V3 a, std::uint64_t v,
-                                                                                 std::uint64_t m) const noexcept {
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t operator()(X86V3 a, std::uint64_t v, std::uint64_t m) const noexcept {
     return a.bit_gather(v, m);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t operator()(X86V3SlowPdep a, std::uint64_t v,
-                                                                                 std::uint64_t m) const noexcept {
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t operator()(X86V3SlowPdep a, std::uint64_t v, std::uint64_t m) const noexcept {
     return a.bit_gather(v, m);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v4"), gnu::always_inline]] std::uint64_t operator()(X86V4 a, std::uint64_t v,
-                                                                                 std::uint64_t m) const noexcept {
+  [[gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t operator()(X86V4 a, std::uint64_t v, std::uint64_t m) const noexcept {
     return a.bit_gather(v, m);
   }
 #endif
@@ -39,20 +40,21 @@ struct Scatter {
     return a.bit_scatter(v, m);
   }
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t operator()(X86V3 a, std::uint64_t v,
-                                                                                 std::uint64_t m) const noexcept {
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t operator()(X86V3 a, std::uint64_t v, std::uint64_t m) const noexcept {
     return a.bit_scatter(v, m);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::uint64_t operator()(X86V3SlowPdep a, std::uint64_t v,
-                                                                                 std::uint64_t m) const noexcept {
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t operator()(X86V3SlowPdep a, std::uint64_t v, std::uint64_t m) const noexcept {
     return a.bit_scatter(v, m);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v4"), gnu::always_inline]] std::uint64_t operator()(X86V4 a, std::uint64_t v,
-                                                                                 std::uint64_t m) const noexcept {
+  [[gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::uint64_t operator()(X86V4 a, std::uint64_t v, std::uint64_t m) const noexcept {
     return a.bit_scatter(v, m);
   }
 #endif
@@ -68,23 +70,24 @@ struct Sum {
     return a.masked_sum_lt_i64x4(k, v, limit);
   }
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"), gnu::always_inline]] std::int64_t operator()(X86V3 a, std::span<const std::int64_t, 4> k,
-                                                                                std::span<const std::int64_t, 4> v,
-                                                                                std::int64_t limit) const noexcept {
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::int64_t operator()(X86V3 a, std::span<const std::int64_t, 4> k,
+                                                 std::span<const std::int64_t, 4> v, std::int64_t limit) const noexcept {
     return a.masked_sum_lt_i64x4(k, v, limit);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"),
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
     gnu::always_inline]] std::int64_t operator()(X86V3SlowPdep a, std::span<const std::int64_t, 4> k,
                                                  std::span<const std::int64_t, 4> v, std::int64_t limit) const noexcept {
     return a.masked_sum_lt_i64x4(k, v, limit);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v4"), gnu::always_inline]] std::int64_t operator()(X86V4 a, std::span<const std::int64_t, 4> k,
-                                                                                std::span<const std::int64_t, 4> v,
-                                                                                std::int64_t limit) const noexcept {
+  [[gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+    gnu::always_inline]] std::int64_t operator()(X86V4 a, std::span<const std::int64_t, 4> k,
+                                                 std::span<const std::int64_t, 4> v, std::int64_t limit) const noexcept {
     return a.masked_sum_lt_i64x4(k, v, limit);
   }
 #endif
@@ -101,21 +104,22 @@ struct Find {
     return a.find_first_ge_i64x4(k, target);
   }
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"),
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
     gnu::always_inline]] std::optional<std::uint32_t> operator()(X86V3 a, std::span<const std::int64_t, 4> k,
                                                                  std::int64_t target) const noexcept {
     return a.find_first_ge_i64x4(k, target);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v3"),
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
     gnu::always_inline]] std::optional<std::uint32_t> operator()(X86V3SlowPdep a, std::span<const std::int64_t, 4> k,
                                                                  std::int64_t target) const noexcept {
     return a.find_first_ge_i64x4(k, target);
   }
 #endif
 #if defined(__x86_64__)
-  [[gnu::target("arch=x86-64-v4"),
+  [[gnu::target(
+        "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
     gnu::always_inline]] std::optional<std::uint32_t> operator()(X86V4 a, std::span<const std::int64_t, 4> k,
                                                                  std::int64_t target) const noexcept {
     return a.find_first_ge_i64x4(k, target);

@@ -1,5 +1,6 @@
 #include <array>
 #include <bit>
+#include <functional>
 #include <limits>
 #include <uarch/arch/entry.hpp>
 #include <uarch/core/simd/vec.hpp>
@@ -14,6 +15,20 @@ bool CheckLanes() {
   }
   using V = vec<T, N>;
   auto x = V::from_array(a), y = unchecked_load<V>(b.data());
+  if (x.template get<0>() != T{1} || reduce_min(x) != T{1} || reduce_max(x) != static_cast<T>(N)) return false;
+  for (int i = 0; i < N; ++i) {
+    auto one = x == x.unchecked_get(i);
+    if (reduce_min(select(one, V{0}, V{1})) != T{0} || reduce_max(select(one, V{2}, V{1})) != T{2}) return false;
+    if constexpr (std::integral<T>) {
+      // One 5 and an odd number of 3s give distinct results for all three folds.
+      auto bits = select(one, V{5}, V{3});
+      if (reduce(bits, std::bit_xor<T>{}) != T{6} || reduce_or(bits) != T{7} || reduce_and(bits) != T{1}) return false;
+    }
+    if (one.to_bitmask() != (std::uint64_t{1} << i) || !one.unchecked_get(i) || one.template get<0>() != (i == 0)) return false;
+  }
+  if constexpr (std::integral<T>) {
+    if (reduce_or(x) != static_cast<T>(2 * N - 1) || reduce_and(x) != 0) return false;
+  }
   auto sum = (x + y).to_array();
   auto product = (x * y).to_array();
   auto difference = (x - y).to_array();
@@ -57,19 +72,21 @@ bool CheckLanes() {
   return reduce(select(unchecked_load<V>(keys) < limit, unchecked_load<V>(values), V{0}));
 }
 #if defined(__x86_64__)
-extern "C" [[gnu::target("arch=x86-64-v3"), gnu::noinline]] std::int64_t V3MaskedSum(const std::int64_t* keys,
-                                                                                     const std::int64_t* values,
-                                                                                     std::int64_t limit) noexcept {
+extern "C" [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+             gnu::noinline]] std::int64_t V3MaskedSum(const std::int64_t* keys, const std::int64_t* values,
+                                                      std::int64_t limit) noexcept {
   return MaskedSum(keys, values, limit);
 }
-extern "C" [[gnu::target("arch=x86-64-v3"), gnu::noinline]] int V3FirstGe(const std::int64_t* keys,
-                                                                          std::int64_t limit) noexcept {
+extern "C" [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"), gnu::noinline]] int
+V3FirstGe(const std::int64_t* keys, std::int64_t limit) noexcept {
   auto result = find_first_set(unchecked_load<vec<std::int64_t, 4>>(keys) >= limit);
   return result ? static_cast<int>(*result) : -1;
 }
-extern "C" [[gnu::target("arch=x86-64-v4"), gnu::noinline]] std::int64_t V4MaskedSum(const std::int64_t* keys,
-                                                                                     const std::int64_t* values,
-                                                                                     std::int64_t limit) noexcept {
+extern "C"
+    [[gnu::target(
+          "avx,avx2,avx512f,avx512bw,avx512cd,avx512dq,avx512vl,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+      gnu::noinline]] std::int64_t
+    V4MaskedSum(const std::int64_t* keys, const std::int64_t* values, std::int64_t limit) noexcept {
   using V = vec<std::int64_t, 8>;
   return reduce(select(unchecked_load<V>(keys) < limit, unchecked_load<V>(values), V{0}));
 }
@@ -79,15 +96,17 @@ static_assert(uarch::arch::detail::DirectEntryValue<vec<int, 4>>);
 static_assert(!uarch::arch::detail::DirectEntryValue<vec<int, 8>>);
 static_assert(std::same_as<uarch::arch::detail::EntryParam<vec<int, 8>>, const vec<int, 8>&>);
 #if defined(__x86_64__)
-[[gnu::target("arch=x86-64-v3"), gnu::always_inline]] inline vec<int, 8> V3Increment(uarch::arch::X86V3,
-                                                                                     vec<int, 8> value) noexcept {
+[[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"),
+  gnu::always_inline]] inline vec<int, 8> V3Increment(uarch::arch::X86V3, vec<int, 8> value) noexcept {
   return value + vec<int, 8>{1};
 }
 #endif
 int main() {
-  if (!CheckLanes<std::int8_t, 16>() || !CheckLanes<std::uint8_t, 16>() || !CheckLanes<std::int16_t, 8>() ||
-      !CheckLanes<std::uint16_t, 8>() || !CheckLanes<std::int32_t, 8>() || !CheckLanes<std::uint32_t, 4>() ||
-      !CheckLanes<std::int64_t, 4>() || !CheckLanes<std::uint64_t, 2>() || !CheckLanes<float, 4>() || !CheckLanes<double, 4>())
+  if (!CheckLanes<std::int16_t, 32>() || !CheckLanes<std::uint32_t, 16>() || !CheckLanes<double, 8>() ||
+      !CheckLanes<std::uint8_t, 64>() || !CheckLanes<std::int8_t, 16>() || !CheckLanes<std::uint8_t, 16>() ||
+      !CheckLanes<std::int16_t, 8>() || !CheckLanes<std::uint16_t, 8>() || !CheckLanes<std::int32_t, 8>() ||
+      !CheckLanes<std::uint32_t, 4>() || !CheckLanes<std::int64_t, 4>() || !CheckLanes<std::uint64_t, 2>() ||
+      !CheckLanes<float, 4>() || !CheckLanes<double, 4>())
     return 1;
   const auto cancellation = vec<float, 4>::from_array({1.0e20F, 1.0F, -1.0e20F, 1.0F});
   if (reduce(cancellation) != 0.0F || reduce(cancellation, [](float a, float b) { return a + b; }) != 0.0F) return 9;

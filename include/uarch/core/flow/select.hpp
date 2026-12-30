@@ -4,6 +4,13 @@ namespace uarch::flow {
 /// Both arms are evaluated; selection does not guard potentially invalid accesses.
 template <RegisterSelectable T>
 constexpr T select_register(Predicate cond, T a, T b) noexcept {
+#if defined(__clang__)
+  if !consteval {
+    return __builtin_unpredictable(cond.as_bool()) ? a : b;
+  }
+  return cond.as_bool() ? a : b;
+#else
+  // GCC 16 can branch around loads or arithmetic in a ternary arm.
   if consteval {
     return cond.as_bool() ? a : b;
   } else {
@@ -23,6 +30,7 @@ constexpr T select_register(Predicate cond, T a, T b) noexcept {
 #endif
     return b;
   }
+#endif
 }
 template <class T>
 constexpr T select(Predicate cond, T a, T b) {

@@ -80,6 +80,8 @@ target_compile_definitions(soa_set_bounds_test PRIVATE UARCH_SOA_SET_BOUNDS=1)
 uarch_add_test(facade_test facade_test.cc)
 
 if(TARGET uarch_verify)
+  uarch_add_test(uarch_verify_gates_test tools/uarch_verify_gates_test.cc)
+  target_link_libraries(uarch_verify_gates_test PRIVATE uarch_verify_lib)
   uarch_add_test(uarch_verify_test tools/uarch_verify_test.cc)
   target_link_libraries(uarch_verify_test PRIVATE uarch_verify_lib)
   add_dependencies(uarch_verify_test uarch_verify)

@@ -57,9 +57,17 @@ struct HostReport {
   Observed<HugePageConfig> huge_pages{};
   Observed<bool> invariant_tsc{};
 };
+enum class DomainEvidence : std::uint8_t {
+  DirectSingleton,
+  PerCpuCpuidDevice,
+  ProcCpuinfoCrossChecked,
+  LinuxHwcap,
+  UnverifiedFallback
+};
 struct ExecutionDomain {
   CpuList cpus{};
   std::vector<Snapshot> sources{};
+  DomainEvidence evidence{DomainEvidence::UnverifiedFallback};
 };
 /** @brief Snapshot the current thread's allowed CPUs; never writes affinity. */
 [[nodiscard]] std::expected<CpuList, AuditError> affinity_cpus() noexcept;
@@ -75,6 +83,21 @@ namespace detail {
 [[nodiscard]] std::expected<CpuList, AuditError> parse_affinity_mask(std::span<const unsigned long> mask) noexcept;
 [[nodiscard]] std::expected<HugePageConfig, AuditError> parse_huge_pages(std::string_view text) noexcept;
 
+[[nodiscard]] std::expected<std::vector<Snapshot>, AuditError> parse_proc_cpuinfo(std::string_view text,
+                                                                                  std::span<const std::uint32_t> allowed,
+                                                                                  const Snapshot& local) noexcept;
+
+template <class Backend>
+[[nodiscard]] std::expected<std::vector<Snapshot>, AuditError> cross_check_cpuinfo(Backend& backend,
+                                                                                   const CpuList& cpus) noexcept {
+  auto text = backend.cpuinfo();
+  if (!text) return std::unexpected(text.error());
+  auto local = backend.local_snapshot();
+  if (!local) return std::unexpected(local.error());
+  if (local->xcr0() != backend.thread_xcr0()) return std::unexpected(AuditError::Unavailable);
+  return parse_proc_cpuinfo(*text, cpus, *local);
+}
+
 /** @brief Testable observation algorithm; its result is data, never a permission object. */
 template <class Backend>
 [[nodiscard]] std::expected<ExecutionDomain, AuditError> audit_execution_domain(Backend& backend) noexcept {
@@ -86,6 +109,7 @@ template <class Backend>
   result.sources.reserve(before->size());
   std::optional<AuditError> failure;
   if (before->size() == 1) {
+    result.evidence = DomainEvidence::DirectSingleton;
     auto source = backend.local_snapshot();
     if (source)
       result.sources.push_back(*source);
@@ -100,7 +124,18 @@ template <class Backend>
       }
       result.sources.push_back(*source);
     }
-    if (!failure) {
+    if (failure) {
+      if constexpr (requires { backend.cpuinfo(); }) {
+        auto parsed = cross_check_cpuinfo(backend, *before);
+        if (parsed) {
+          result.sources = std::move(*parsed);
+          result.evidence = DomainEvidence::ProcCpuinfoCrossChecked;
+          failure.reset();
+        } else
+          failure = parsed.error();
+      }
+    } else {
+      result.evidence = DomainEvidence::PerCpuCpuidDevice;
       bool can_xgetbv = true;
       for (const auto& source : result.sources)
         can_xgetbv &= available(source, 1) && (source.signature.ecx & (3U << 26)) == (3U << 26);

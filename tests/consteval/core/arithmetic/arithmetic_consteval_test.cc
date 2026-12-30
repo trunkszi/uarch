@@ -3,6 +3,7 @@
 #include <uarch/core/arithmetic/saturating.hpp>
 #include <uarch/core/mem/prefetch.hpp>
 using namespace uarch::arithmetic;
+static_assert(divisor_u64<7>().div_rem_branchless(UINT64_MAX) == std::pair{UINT64_MAX / 7, UINT64_MAX % 7});
 consteval bool powers() {
   for (unsigned bit = 0; bit < 64; ++bit) {
     const auto d = std::uint64_t{1} << bit;

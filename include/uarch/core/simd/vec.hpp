@@ -1,6 +1,11 @@
 /** @file @brief Fixed-width GNU-vector SIMD with one representation in constant and runtime evaluation. */
 #pragma once
 
+#if defined(__x86_64__)
+#include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <array>
 #include <bit>
 #include <concepts>
@@ -85,12 +90,87 @@ class mask {
   }
   [[gnu::always_inline]] constexpr bool operator[](int i) const noexcept {
     if (i < 0 || i >= N) std::abort();
+    return unchecked_get(i);
+  }
+  template <int I>
+  [[nodiscard, gnu::always_inline]] constexpr bool get() const noexcept {
+    static_assert(0 <= I && I < N);
+    return unchecked_get(I);
+  }
+  [[nodiscard, gnu::always_inline]] constexpr bool unchecked_get(int i) const noexcept {
     if consteval {
       return std::bit_cast<std::array<lane_type, static_cast<std::size_t>(N)>>(raw_)[static_cast<std::size_t>(i)] != 0;
     } else {
       return raw_[i] != 0;
     }
   }
+  /// Bit i represents lane i, with all unused high bits clear.
+  [[nodiscard, gnu::always_inline]] constexpr std::uint64_t to_bitmask() const noexcept {
+    if consteval {
+      std::uint64_t bits = 0;
+      for (int i = 0; i < N; ++i) bits |= static_cast<std::uint64_t>(unchecked_get(i)) << i;
+      return bits;
+    } else {
+#if defined(__AVX512BW__) && defined(__AVX512DQ__)
+      if constexpr (sizeof(raw_) == 64) {
+        __m512i part;
+        __builtin_memcpy(&part, &raw_, 64);
+        if constexpr (sizeof(T) == 1) return _mm512_movepi8_mask(part);
+        if constexpr (sizeof(T) == 2) return _mm512_movepi16_mask(part);
+        if constexpr (sizeof(T) == 4) return _mm512_movepi32_mask(part);
+        return _mm512_movepi64_mask(part);
+      }
+#endif
+#if defined(__AVX2__)
+      if constexpr (sizeof(raw_) >= 32 && sizeof(T) != 2) {
+        if constexpr (sizeof(raw_) == 32)
+          return wide_bits<0>();
+        else
+          return wide_bits<0>() | (wide_bits<1>() << (32 / sizeof(T)));
+      }
+#endif
+      // Canonical lanes let each native group contribute exactly one sign bit per lane.
+      return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return ((group_bits<I>() << (I * 16 / sizeof(T))) | ...);
+      }(std::make_index_sequence<sizeof(raw_) / 16>{});
+    }
+  }
+
+ private:
+#if defined(__AVX2__)
+  template <std::size_t I>
+  [[gnu::always_inline]] std::uint64_t wide_bits() const noexcept {
+    __m256i part;
+    __builtin_memcpy(&part, reinterpret_cast<const std::byte*>(&raw_) + I * 32, 32);
+    if constexpr (sizeof(T) == 1) return static_cast<unsigned>(_mm256_movemask_epi8(part));
+    if constexpr (sizeof(T) == 4) return static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(part)));
+    return static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(part)));
+  }
+#endif
+  template <std::size_t I>
+  [[gnu::always_inline]] std::uint64_t group_bits() const noexcept {
+#if defined(__x86_64__)
+    __m128i part;
+    __builtin_memcpy(&part, reinterpret_cast<const std::byte*>(&raw_) + I * 16, 16);
+    if constexpr (sizeof(T) == 1) return static_cast<unsigned>(_mm_movemask_epi8(part));
+    if constexpr (sizeof(T) == 2) return static_cast<unsigned>(_mm_movemask_epi8(_mm_packs_epi16(part, _mm_setzero_si128())));
+    if constexpr (sizeof(T) == 4) return static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(part)));
+    return static_cast<unsigned>(_mm_movemask_pd(_mm_castsi128_pd(part)));
+#elif defined(__aarch64__)
+    constexpr uint8x8_t weights{1, 2, 4, 8, 16, 32, 64, 128};
+    uint8x16_t part;
+    __builtin_memcpy(&part, reinterpret_cast<const std::byte*>(&raw_) + I * 16, 16);
+    if constexpr (sizeof(T) == 1)
+      return vaddv_u8(vand_u8(vget_low_u8(part), weights)) |
+             (static_cast<unsigned>(vaddv_u8(vand_u8(vget_high_u8(part), weights))) << 8);
+    auto bytes = vmovn_u16(vreinterpretq_u16_u8(part));
+    if constexpr (sizeof(T) >= 4) bytes = vuzp1_u8(bytes, vdup_n_u8(0));
+    if constexpr (sizeof(T) == 8) bytes = vuzp1_u8(bytes, vdup_n_u8(0));
+    return vaddv_u8(vand_u8(bytes, weights));
+#endif
+  }
+
+ public:
   [[gnu::always_inline]] friend constexpr mask operator&(const mask& a, const mask& b) noexcept {
     mask result;
     if consteval {
@@ -190,6 +270,14 @@ class vec {
   }
   [[nodiscard, gnu::always_inline]] constexpr T operator[](int i) const noexcept {
     if (i < 0 || i >= N) std::abort();
+    return unchecked_get(i);
+  }
+  template <int I>
+  [[nodiscard, gnu::always_inline]] constexpr T get() const noexcept {
+    static_assert(0 <= I && I < N);
+    return unchecked_get(I);
+  }
+  [[nodiscard, gnu::always_inline]] constexpr T unchecked_get(int i) const noexcept {
     if consteval {
       return to_array()[static_cast<std::size_t>(i)];
     } else {
@@ -547,31 +635,60 @@ template <SimdElement T, int N, class Op = detail::AddOp<T>>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr T reduce(vec<T, N> input, Op op = {}) noexcept;
 namespace detail {
-template <SimdElement T, int N, std::size_t... I>
-[[nodiscard, gnu::always_inline]] constexpr T FoldHalves(vec<T, N> input, std::index_sequence<I...>) noexcept {
-  using U = std::make_unsigned_t<T>;
-  using Raw = typename storage<U, N>::value_vector_type;
-  Raw raw{};
-  __builtin_memcpy(&raw, &input, sizeof(raw));
-  const auto low = __builtin_shufflevector(raw, raw, static_cast<int>(I)...);
-  const auto high = __builtin_shufflevector(raw, raw, static_cast<int>(I + N / 2)...);
-  const auto folded = low + high;
-  const auto result = vec<U, N / 2>::from_array(std::bit_cast<std::array<U, static_cast<std::size_t>(N / 2)>>(folded));
-  return std::bit_cast<T>(reduce(result));
+template <class T>
+using BitOrOp = std::bit_or<T>;
+template <class T>
+using BitAndOp = std::bit_and<T>;
+template <class T>
+using BitXorOp = std::bit_xor<T>;
+template <class T>
+struct MinOp {
+  static constexpr T operator()(T a, T b) noexcept { return b < a ? b : a; }
+};
+template <class T>
+struct MaxOp {
+  static constexpr T operator()(T a, T b) noexcept { return a < b ? b : a; }
+};
+template <class T, class Op, class Raw>
+[[gnu::always_inline]] inline void FoldPair(const Raw& a, const Raw& b, Raw& folded) noexcept {
+  if constexpr (std::same_as<Op, AddOp<T>>)
+    folded = a + b;
+  else if constexpr (std::same_as<Op, MinOp<T>>)
+    folded = b < a ? b : a;
+  else if constexpr (std::same_as<Op, MaxOp<T>>)
+    folded = a < b ? b : a;
+  else if constexpr (std::same_as<Op, BitOrOp<T>>)
+    folded = a | b;
+  else if constexpr (std::same_as<Op, BitAndOp<T>>)
+    folded = a & b;
+  else
+    folded = a ^ b;
 }
-template <int Active, SimdElement T, int N, std::size_t... I>
-[[nodiscard, gnu::always_inline]] constexpr T FoldAdd(vec<T, N> input, std::index_sequence<I...>) noexcept {
-  if constexpr (Active == 2) {
-    return Add(input[0], input[1]);
+template <class T, class Op, class Raw, std::size_t... I>
+[[gnu::always_inline]] inline T FoldHalves(const Raw& raw, std::index_sequence<I...>) noexcept {
+  constexpr auto half = sizeof...(I);
+  if constexpr (half == 1) {
+    // A one-lane shuffle scalarizes both inputs before the final addition.
+    Raw swapped;
+    if constexpr (sizeof(T) == 8 && std::integral<T>) {
+      // Swap the same two lanes as word pairs so GCC uses the integer shuffle ports.
+      using Words = typename storage<std::uint32_t, 4>::value_vector_type;
+      const auto words = std::bit_cast<Words>(raw);
+      swapped = std::bit_cast<Raw>(__builtin_shufflevector(words, words, 2, 3, 0, 1));
+    } else {
+      swapped = __builtin_shufflevector(raw, raw, 1, 0);
+    }
+    Raw folded;
+    FoldPair<T, Op>(raw, swapped, folded);
+    return std::bit_cast<T>(folded[0]);
   } else {
-    using Raw = typename storage<T, N>::value_vector_type;
-    Raw raw{};
-    __builtin_memcpy(&raw, &input, sizeof(raw));
-    const auto even = __builtin_shufflevector(raw, raw, static_cast<int>((I % (Active / 2)) * 2)...);
-    const auto odd = __builtin_shufflevector(raw, raw, static_cast<int>((I % (Active / 2)) * 2 + 1)...);
-    const auto left = vec<T, N>::from_array(std::bit_cast<std::array<T, static_cast<std::size_t>(N)>>(even));
-    const auto right = vec<T, N>::from_array(std::bit_cast<std::array<T, static_cast<std::size_t>(N)>>(odd));
-    return FoldAdd<Active / 2>(left + right, std::make_index_sequence<static_cast<std::size_t>(N)>{});
+    // Adjacent pairs preserve rounding, NaN selection and signed-zero ties.
+    constexpr bool adjacent = std::floating_point<T>;
+    const auto a = __builtin_shufflevector(raw, raw, static_cast<int>(adjacent ? 2 * I : I)...);
+    const auto b = __builtin_shufflevector(raw, raw, static_cast<int>(adjacent ? 2 * I + 1 : I + half)...);
+    std::remove_const_t<decltype(a)> folded;
+    FoldPair<T, Op>(a, b, folded);
+    return FoldHalves<T, Op>(folded, std::make_index_sequence<half / 2>{});
   }
 }
 }  // namespace detail
@@ -580,10 +697,18 @@ template <SimdElement T, int N, class Op>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr T reduce(vec<T, N> input, Op op) noexcept {
   if !consteval {
-    if constexpr (std::same_as<Op, detail::AddOp<T>> && std::integral<T> && sizeof(T) * N >= 32)
-      return detail::FoldHalves(input, std::make_index_sequence<static_cast<std::size_t>(N / 2)>{});
-    else if constexpr (std::same_as<Op, detail::AddOp<T>> && N >= 4)
-      return detail::FoldAdd<N>(input, std::make_index_sequence<static_cast<std::size_t>(N)>{});
+    if constexpr (std::same_as<Op, detail::AddOp<T>> && std::integral<T>) {
+      using Raw = typename detail::storage<std::make_unsigned_t<T>, N>::value_vector_type;
+      Raw raw{};
+      __builtin_memcpy(&raw, &input, sizeof(raw));
+      return detail::FoldHalves<T, Op>(raw, std::make_index_sequence<N / 2>{});
+    } else if constexpr (std::same_as<Op, detail::AddOp<T>> || std::same_as<Op, detail::MinOp<T>> ||
+                         std::same_as<Op, detail::MaxOp<T>> || std::same_as<Op, detail::BitOrOp<T>> ||
+                         std::same_as<Op, detail::BitAndOp<T>> || std::same_as<Op, detail::BitXorOp<T>>) {
+      typename detail::storage<T, N>::value_vector_type raw{};
+      __builtin_memcpy(&raw, &input, sizeof(raw));
+      return detail::FoldHalves<T, Op>(raw, std::make_index_sequence<N / 2>{});
+    }
   }
   auto lanes = input.to_array();
   for (int width = N; width > 1; width /= 2)
@@ -595,40 +720,45 @@ template <SimdElement T, int N, class Op>
 template <SimdElement T, int N>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr T reduce_min(vec<T, N> input) noexcept {
-  return reduce(input, [](T a, T b) noexcept { return b < a ? b : a; });
+  return reduce(input, detail::MinOp<T>{});
 }
 template <SimdElement T, int N>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr T reduce_max(vec<T, N> input) noexcept {
-  return reduce(input, [](T a, T b) noexcept { return a < b ? b : a; });
+  return reduce(input, detail::MaxOp<T>{});
+}
+template <std::integral T, int N>
+[[nodiscard, gnu::always_inline]] constexpr T reduce_or(vec<T, N> input) noexcept {
+  return reduce(input, detail::BitOrOp<T>{});
+}
+template <std::integral T, int N>
+[[nodiscard, gnu::always_inline]] constexpr T reduce_and(vec<T, N> input) noexcept {
+  return reduce(input, detail::BitAndOp<T>{});
 }
 template <SimdElement T, int N>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr std::uint32_t reduce_count(const mask<T, N>& input) noexcept {
-  std::uint32_t count = 0;
-  for (int i = 0; i < N; ++i) count += input[i] ? 1U : 0U;
-  return count;
+  return static_cast<std::uint32_t>(std::popcount(input.to_bitmask()));
 }
 template <SimdElement T, int N>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr bool all_of(const mask<T, N>& input) noexcept {
-  return reduce_count(input) == static_cast<std::uint32_t>(N);
+  return input.to_bitmask() == (UINT64_MAX >> (64 - N));
 }
 template <SimdElement T, int N>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr bool any_of(const mask<T, N>& input) noexcept {
-  return reduce_count(input) != 0;
+  return input.to_bitmask() != 0;
 }
 template <SimdElement T, int N>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr bool none_of(const mask<T, N>& input) noexcept {
-  return !any_of(input);
+  return input.to_bitmask() == 0;
 }
 template <SimdElement T, int N>
   requires detail::ValidLanes<T, N>
 [[nodiscard, gnu::always_inline]] constexpr std::optional<std::uint32_t> find_first_set(const mask<T, N>& input) noexcept {
-  std::uint64_t lane_bits = 0;
-  for (int i = 0; i < N; ++i) lane_bits |= static_cast<std::uint64_t>(input[i]) << static_cast<unsigned>(i);
+  const auto lane_bits = input.to_bitmask();
   if (lane_bits == 0) return std::nullopt;
   return static_cast<std::uint32_t>(std::countr_zero(lane_bits));
 }

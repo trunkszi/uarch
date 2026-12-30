@@ -57,6 +57,7 @@ bool stack_parameter(const Function&);
 bool indirect_parameter(const Function&);
 bool exception_artifacts(std::string_view);
 std::string ir_signature(std::string_view, std::string_view);
+bool check_branch_weight(std::string_view ir, std::string_view symbol, probes::BranchWeight weight);
 bool check_signature(std::string_view, probes::AbiRule);
 std::vector<std::string> lint_text(std::string_view path, std::string_view text);
 Result lint_gate(const Context&);
@@ -72,7 +73,7 @@ constexpr bool zen_raw_slots_supported(std::uint16_t family, std::uint16_t model
 struct PmuCounters {
   double cycles{0}, instructions{0}, branches{0}, branch_misses{0};
   double stalled_frontend{0}, stalled_backend{0}, retired_ops{0}, dispatched_ops{0};
-  double frontend_no_ops_slots{0}, backend_stall_slots{0};
+  double frontend_no_ops_slots{0}, backend_stall_slots{0}, smt_contention_slots{0}, raw_cycles{0};
   std::uint64_t slot_width{6};
   double min_active_ratio{1.0};
   bool has_raw_slots{false};
@@ -80,6 +81,7 @@ struct PmuCounters {
 struct TmaMetrics {
   double cycles_per_op{0}, instructions_per_op{0}, ipc{0}, branch_misses_per_op{0};
   double retiring_pct{0}, bad_speculation_pct{0}, frontend_bound_pct{0}, backend_bound_pct{0};
+  double smt_contention_pct{0}, slot_accounting_pct{0};
   std::string_view dominant_bound{"Retiring"};
 };
 TmaMetrics compute_tma_metrics(const PmuCounters&, std::uint64_t operations) noexcept;
@@ -108,6 +110,7 @@ std::optional<Gem5Counters> check_gem5_linearity(const Gem5Counters&, std::uint6
                                                  const Gem5Counters&, std::uint64_t, double max_rel_drift = 0.05) noexcept;
 std::optional<Gem5Metrics> compute_gem5_metrics(const Gem5Counters&, std::uint64_t, std::uint64_t) noexcept;
 std::optional<std::uint64_t> reference_probe_checksum(std::string_view, std::uint64_t) noexcept;
+Result check_gem5_sample(const Command&, std::string_view, std::uint64_t, std::string_view, Gem5Counters&);
 Result gem5_gate(const Context&);
 Result mca_gate(const Context&);
 Result size_gate(const Context&);

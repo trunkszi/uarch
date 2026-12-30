@@ -64,6 +64,10 @@ empty `[[no_unique_address]]` members do not consume fictitious bytes.
 This is a representation proof, not a serialization format or an assertion that
 every byte sequence establishes a valid object lifetime.
 
+Use `ZeroCopySafe<T>` when a record must also exclude pointers and member
+pointers recursively. `NoPadding<T>` alone permits in-process pointers.
+`zero_copy_report<T>()` explains a rejection at compile time.
+
 `RegisterLeaf`, `RegisterPassable`, `GprPair`, `sysv_classify`, and
 `aapcs64_classify` express separate ABI properties. Classification is conservative
 and limited to at most 16 bytes. `CacheAligned<T>` and `Isolated<T>` provide
@@ -102,12 +106,13 @@ Records used for row operations must permit default construction and member
 assignment.
 
 For homogeneous non-array member types, `matrix()` returns an mdspan with
-shape `[N, column_count()]`. It preserves references to the actual distinct
+shape `[N, column_count()]`. Row stride is one and the logical column stride
+is `std::bit_ceil(N)`. It preserves references to the actual distinct
 column arrays through a custom accessor; it does not flatten padding or cross
 array-object boundaries with pointer arithmetic. Const containers produce const
 views. All spans and matrices borrow the owning container; keep it alive and do
 not retain views across its move or destruction. Copying the container copies
-its values, not previously obtained views. Heterogeneous records have no matrix; standard mdspan also forbids array element types.
+its values, not previously obtained views. Heterogeneous records have no matrix.
 
 ## Typed bit algebra
 
@@ -164,6 +169,10 @@ unequal function targets; runtime equality and unsanitized constant evaluation w
 x86 conditional moves or AArch64 conditional selects. Both arms are evaluated;
 selection does not guard an unsafe load. `select` provides a compiler hint.
 
+Use `branch_likely(cond, on_true, on_false)` or `branch_unlikely` to call only
+the selected callable. These attach the hint directly to the branch, so
+Clang retains the weights even when a boolean wrapper would lose them.
+
 `ColdArg` packages one argument for `cold_invoke`, which calls a cold function
 without inlining it into the hot path. `cold_call<Fn>` passes machine-word
 arguments by value into a cold, non-inlined function. `likely`, `unlikely`,
@@ -189,6 +198,9 @@ semantics. `PowerOfTwo<Log>` provides division, remainder and checked alignment.
 Saturating arithmetic bridges the standard-library naming variants, and
 `checked_add/sub/mul` return optionals without exception-based failure paths.
 
+For data-dependent divisors, `FastDivisorU64` offers `div_branchless`,
+`rem_branchless` and `div_rem_branchless`. Reuse the prepared divisor.
+
 `PoolIndex<Tag>` uses nonzero 32-bit physical slots; `OptionalPoolIndex<Tag>`
 uses zero as its four-byte empty encoding. They retain scalar register ABI.
 `Pool<T, Log>` borrows exactly `2^Log` initialized objects, including sentinel
@@ -201,8 +213,10 @@ on x86 it emits `prefetchw` independently of translation-unit target flags.
 Both prefetch functions accept a `Locality` template argument: `L1`, `L2`, `L3`,
 and `NonTemporal`. Hints do not provide synchronization, ownership or lifetime
 extension.
-`simd::vec<T, N>` provides fixed-width vector operations. Neither requires a
-heap-backed runtime.
+SIMD masks expose `to_bitmask()` with lane zero in the low bit. Supported
+widths use vector mask extraction. The `FoldHalves` reduction for
+`simd::vec<T, N>` keeps the final pair in vector registers. Floating-point
+folds pair adjacent lanes to preserve rounding and signed-zero ties.
 
 `container::inplace_vector<T, N>` is the C++26 P0843 bounded vector: iterators,
 `data`/`operator[]`/`at`/`front`/`back`, `resize`/`reserve`, and the insert,
@@ -211,9 +225,9 @@ erase, assign, and append modifiers. Capacity and bounds violations call
 `try_emplace_back`, `try_push_back`, `try_append_range`, and `try_resize` provide
 bounded failure handling. `try_resize` leaves the vector unchanged if the requested
 size exceeds capacity; `unchecked_*` is the proven-capacity path.
-`container::freestanding::inplace_vector<T, N>` deletes the unbounded
-constructors and modifiers so a freestanding caller must use `try_*` or
-`unchecked_*`. `N == 0` is an empty trivial type. Storage stays inline.
+`container::freestanding::inplace_vector<T, N>` owns its inline storage
+privately and exposes fallible or unchecked mutation. A zero capacity
+rejects insertion through the fallible API.
 
 ## ISA permits and entry thunks
 
@@ -222,7 +236,7 @@ constructors and modifiers so a freestanding caller must use `try_*` or
 
 #if defined(__x86_64__)
 struct Gather {
-  [[gnu::target("arch=x86-64-v3"), gnu::always_inline]]
+  [[gnu::target("avx,avx2,bmi,bmi2,f16c,fma,lzcnt,movbe,popcnt,sse3,ssse3,sse4.1,sse4.2"), gnu::always_inline]]
   std::uint64_t operator()(uarch::X86V3 token, std::uint64_t v,
                            std::uint64_t mask) const noexcept {
     return token.bit_gather(v, mask);
@@ -243,13 +257,18 @@ Pin a worker or prove support across every CPU in its affinity mask before
 minting or retaining a permit. Tier dispatch performs no hidden CPUID or OS work.
 
 `run_x86_v3`, `run_x86_v3_slow_pdep`, `run_x86_v4`, and `run_aarch64_neon`
-provide literal-target entry boundaries. ISA-using Body overloads must declare
-the same target as their entry: a generic baseline `always_inline` Body does
-not inherit its caller's target in Clang or GCC. Direct baseline calls to x86
+provide per-tier entry points. Use additive features as in `Gather` to preserve
+the translation unit's CPU features. On baseline x86-64, entries also accept
+legacy `arch=x86-64-v3` bodies. Clang and GCC do not propagate the caller's
+target to a generic `always_inline` body. Direct baseline calls to x86
 token ISA methods are deliberately rejected. Provide per-tier Body overloads
 when using `dispatch_kernel`. SlowPdep uses `tzcnt`/`blsr` loops that cannot be
 rewritten into microcoded `pext`/`pdep`. SIMD sums wrap modulo 2^64, and scans
 return the first matching lane or an empty optional.
+
+`Tier::dispatch_pruned` and `dispatch_kernel_pruned` remove tiers below
+the translation unit's ISA floor. For example, a V4 build can dispatch
+a V3 permit to V4. Deploy that binary only on CPUs supporting its floor.
 
 ## Runtime-free text, hash and layout checks
 
@@ -268,10 +287,23 @@ Link `uarch::primitives` or `uarch::freestanding` when the binary must not
 depend on the detection archive. `uarch::detect::detect()` returns
 `std::expected<uarch::arch::Tier, DetectError>` after auditing the worker's
 execution domain. It never changes thread affinity. On x86 Linux, a singleton
-CPU mask uses direct CPUID/XGETBV; a multi-CPU mask requires readable
-`/dev/cpu/N/cpuid` devices for every allowed CPU and an unchanged mask after the
-audit. Preserve that domain and OS ISA state for the lifetime of each permit,
-including when transferring it to another thread.
+CPU mask uses direct CPUID/XGETBV. For multiple CPUs the detector tries
+per-CPU CPUID devices, then unprivileged `/proc/cpuinfo` records covering
+every allowed CPU. At least one record must match local hardware evidence.
+The mask must remain unchanged. Preserve the audited domain and OS ISA
+state for the permit's lifetime, including transfers to other threads.
+
+`detect_with_evidence()` returns the tier, its `DomainEvidence` source and
+`degraded_to_scalar`. A verified scalar tier differs from an unverified
+fallback. On Linux AArch64, `hwcap::sve_supported()` and
+`hwcap::sve2_supported()` report process capabilities independently of
+NEON dispatch.
+
+`WidePolicy::Max256` is the default. For V4-capable CPUs passing the PDEP
+policy, `WidePolicy::Auto` uses `prefer_wide` on bare metal for AMD family
+0x19 or later and Intel family 6 models 0x8f, 0xcf, 0xad and 0xae.
+Both Auto and Allow512 avoid Intel family 6 models 0x55, 0x6a, 0x6c,
+0x7d, 0x7e, 0x8c, 0x8d and 0xa7.
 
 The default `CommonSubset` policy falls back to `Scalar` if evidence is
 unavailable. `RequireHomogeneous` instead returns an error for unverified or
@@ -284,6 +316,10 @@ ISA homogeneity and invariant TSC as `Known`, `Unknown`, or `Unsupported`;
 missing files or permissions do not become fabricated hardware facts.
 
 ## Build and verification
+
+`qualification/README.md` describes the standalone
+suites. See `qualification/RESULTS.md` for results
+and limits of the cross-language comparison.
 
 CMake 4.0+ and Ninja are required. Select a preset for P2996-capable Clang
 with `libc++` or GCC 16 with `-freflection`, targeting `glibc` or `musl`.
@@ -376,26 +412,29 @@ Kernel policy blocking PMU access likewise reports `NotRun` after checksum check
 allow user PMU access (`kernel.perf_event_paranoid<=1` or `CAP_PERFMON`) to collect
 hardware evidence. See the [Linux PMU interface](https://man7.org/linux/man-pages/man2/perf_event_open.2.html).
 
-PMU reports cycles/op, instructions/op, IPC, branch misses/op, and normalized
-Retiring, Bad Speculation, Frontend Bound, and Backend Bound estimates. Supported
-Zen raw events feed the slot model; otherwise the generic model uses retired
-instructions, stall cycles, and a 16-cycle branch-miss heuristic. These normalized
-estimates are diagnostic indicators, not a vendor-certified Top-Down breakdown.
+Set `UARCH_PMU_CORE` to a nonnegative CPU ID to require that affinity.
+Invalid or unavailable IDs fail. PMU reports include cycles/op, IPC and
+branch misses/op. On supported Zen 4 and Zen 5 CPUs, 64-bit raw event
+encodings measure dispatch, frontend, backend and SMT slots against cycle
+capacity. Their sum must fall within 98% to 102%. Retiring, bad speculation,
+frontend, backend and SMT shares are reported without normalization.
+The generic fallback normalizes estimates using instructions, stalls and
+a 16-cycle branch-miss cost. External measurements exclude the oracle loop.
 Branchless flow/bit-match probes enforce at most `0.005` branch misses/op.
 
-`./do verify gem5 --all` first runs ten mandatory scalar probes including `delegate_dispatch` in the dedicated
+`./do verify gem5 --all` first runs twelve mandatory scalar probes including `delegate_dispatch` in the dedicated
 `uarch_gem5_probe` guest and checks their position-sensitive checksums against a
 host oracle. The guest contains no oracle, CPU detector, affinity management, or
 host verification CLI. It parses only a probe name and iteration count, and
 emits one `UARCH_GEM5` result line. The freestanding static ELF uses raw Linux
-syscalls without dynamic-loader or libc startup. Inputs repeat the byte `(17*i)&255`
-across a 64-bit word, with a 256-operation period; SIMD probes use fixed arrays.
+syscalls without dynamic-loader or libc startup. Both PMU and guest loops use deterministic SplitMix64 inputs
+to exercise both outcomes of branchless selections.
 
 The gate locates `gem5.fast` or `gem5.opt` on `PATH`, or uses `UARCH_GEM5_BIN`.
 A missing simulator produces `NotRun` after native checksum checks; an invalid
 explicit binary path fails. `UARCH_GEM5_CPU` (or native `--gem5-cpu`) selects
 comma-separated profiles. `./do verify gem5 --probe delegate_dispatch -- --gem5-cpu zen5-o3`
-selects comma-separated probe names; omission runs all probes, and unknown names fail:
+selects comma-separated probe names; omission selects the twelve baseline probes. Unknown names fail.
 
 | Parametric profile | Inspired-by aliases | Width / ROB / IQ / LQ / SQ |
 | --- | --- | --- |
@@ -421,9 +460,8 @@ Each probe runs at fixed-width counts `0000000512`, `0000002560`, and
 additive counters, checks cycle/op stationarity within 5%, and recomputes metrics
 from the final 2048-operation window. Its `o3-rename-slot` attribution uses rename
 width, idle/squash cycles and committed operations; ROB/IQ/LQ/SQ full events stay
-separate pressure indicators. Missing rename-slot statistics produce `NotRun`;
-missing core counters, inconsistent slot accounting, or bad checksums in mandatory
-probes fail. Branch-mispredict and memory-order-violation counters must be present.
+separate pressure indicators. Missing rename-slot, branch or memory-order
+counters, inconsistent slot accounting and checksum mismatches fail.
 Each simulation is bounded by a 120-second host timeout and five billion ticks.
 
 Branchless probes allow at most `0.005` mispredictions/op;
@@ -431,8 +469,10 @@ memory-order violations must remain zero. Harness-inclusive ceilings are 256 cyc
 `uarch_arch_scalar_gather` and `bit_ones_sum`, and 32 cycles/op for all other probes;
 positive finite `UARCH_GEM5_MAX_CYCLES_PER_OP` overrides them. Independent
 simulations run on bounded worker threads and reports retain profile/probe sequence.
-The profile JSON supplies the slot width used for attribution. Failures of execution, checksums or stats in the five extended BMI/VEX/AVX2
-probes are reported per probe as `Unsupported`; scalar gather stays mandatory; all ten mandatory scalar probes including `delegate_dispatch` must pass.
+The profile JSON supplies the slot width used for attribution. The five extended
+BMI/VEX/AVX2 probes require explicit selection. Only a gem5 instruction
+decoder rejection on those probes returns `Unsupported` with exit code 1.
+Other execution errors, invalid statistics and bad checksums fail.
 
 `UARCH_BUILD_TOOLS` defaults to the tests setting when first configured; disable
 it explicitly with `-DUARCH_BUILD_TOOLS=OFF` for a build without verifier tools.

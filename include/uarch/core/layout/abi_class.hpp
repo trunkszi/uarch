@@ -15,10 +15,36 @@ struct AbiShape {
 
 namespace detail {
 constexpr AbiShape memory_shape() noexcept { return {AbiClass::Memory, AbiClass::Memory, 0}; }
-// Assignment does not participate in the ABI trivial-for-calls rule.
+template <class T>
+consteval bool has_unnamed_bitfield() {
+  if constexpr (std::is_class_v<T> || std::is_union_v<T>) {
+    for (auto m : std::meta::members_of(^^T, reflect::unchecked_context()))
+      if (std::meta::is_bit_field(m) && !std::meta::has_identifier(m)) return true;
+  }
+  return false;
+}
+
+// The ABI considers every eligible copy and move, even overloads that
+// construction from const T& and T&& never selects.
+template <class T>
+consteval bool trivial_constructors() {
+  // members_of also lists constrained-out constructors. The trait already
+  // proves all eligible special members trivial when assignment is trivial.
+  if constexpr (std::is_trivially_copyable_v<T>) return true;
+  if constexpr (std::is_class_v<T> || std::is_union_v<T>) {
+    for (auto m : std::meta::members_of(^^T, reflect::unchecked_context())) {
+      if ((std::meta::is_copy_constructor(m) || std::meta::is_move_constructor(m)) && !std::meta::is_deleted(m) &&
+          std::meta::is_user_provided(m))
+        return false;
+    }
+    return (!std::is_constructible_v<T, T&> || std::is_trivially_constructible_v<T, T&>) &&
+           (!std::is_constructible_v<T, const T&&> || std::is_trivially_constructible_v<T, const T&&>);
+  }
+  return true;
+}
 template <class T>
 inline constexpr bool call_trivial = std::is_trivially_destructible_v<T> && std::is_trivially_copy_constructible_v<T> &&
-                                     std::is_trivially_move_constructible_v<T>;
+                                     std::is_trivially_move_constructible_v<T> && trivial_constructors<T>();
 template <class T>
 consteval bool abi_trivial() {
   if constexpr (std::is_bounded_array_v<T>)
@@ -61,7 +87,7 @@ consteval bool visit_eightbytes(AbiShape& shape, std::size_t offset) {
   } else if constexpr (std::is_class_v<U> && std::is_standard_layout_v<U>) {
     constexpr auto ctx = reflect::unchecked_context();
     constexpr auto bases = std::define_static_array(std::meta::bases_of(^^U, ctx));
-    if constexpr (!bases.empty())
+    if constexpr (!bases.empty() || has_unnamed_bitfield<U>())
       return false;
     else {
       template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^U, ctx))) {
@@ -69,6 +95,7 @@ consteval bool visit_eightbytes(AbiShape& shape, std::size_t offset) {
           return false;
         else {
           using M = [:std::meta::type_of(member):];
+          if constexpr (has_unnamed_bitfield<M>()) return false;
           if constexpr (!std::is_empty_v<M>) {
             if (!visit_eightbytes<M>(shape, offset + reflect::byte_offset(member))) return false;
           }
@@ -142,7 +169,6 @@ template <class T>
     if (detail::homogeneous_floats<U>(floats) && floats.count != 0 &&
         static_cast<std::size_t>(floats.count) * floats.width == sizeof(U))
       return {AbiClass::Sse, floats.count > 1 ? AbiClass::Sse : AbiClass::None, floats.count};
-    if (checked.registers == 0) return {};
     return {AbiClass::Integer, sizeof(U) > 8 ? AbiClass::Integer : AbiClass::None,
             static_cast<std::uint8_t>((sizeof(U) + 7) / 8)};
   }

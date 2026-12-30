@@ -296,6 +296,60 @@ def _tidy_failure(status, output, *, capable):
     return "\n".join(unsuppressed)
 
 
+def _include_roots(command):
+    if not command:
+        return [], [PROJECT_ROOT / "include", PROJECT_ROOT]
+    directory = Path(command["directory"])
+    arguments = iter(command["arguments"])
+    paths = {flag: [] for flag in ("-iquote", "-I", "-isystem", "-idirafter")}
+    for arg in arguments:
+        for flag, roots in paths.items():
+            if arg.startswith(flag):
+                name = arg[len(flag):] or next(arguments, "")
+                if name:
+                    roots.append(directory / name)
+                break
+    return paths["-iquote"], paths["-I"] + paths["-isystem"] + paths["-idirafter"]
+
+
+def _includes_meta(source, command=None):
+    """Follow local includes only when a diagnostic would be suppressed."""
+    quoted, includes = _include_roots(command)
+    pending = [Path(source)]
+    seen = set()
+    while pending:
+        path = pending.pop().resolve()
+        if path in seen:
+            continue
+        seen.add(path)
+        if not path.is_file():
+            continue
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", path.read_text(), flags=re.DOTALL)
+        if re.search(r"\btemplate\s+for\s*\(", text):
+            return True
+        for delimiter, name in re.findall(r'^\s*#\s*include\s*([<"])([^">]+)[">]', text, re.MULTILINE):
+            if delimiter == "<" and name == "meta":
+                return True
+            roots = [path.parent, *quoted, *includes] if delimiter == '"' else includes
+            for root in roots:
+                header = root / name
+                if header.is_file():
+                    pending.append(header)
+                    break
+    return False
+
+
+def _audit_source(source, status, output, *, capable, commands=()):
+    strict = _tidy_failure(status, output, capable=True)
+    # Diagnostics are aggregated per source. Keep mixed configurations strict.
+    if capable or not strict or not all(
+        _includes_meta(source, entry) for entry in commands or (None,)
+    ):
+        return strict, False
+    failure = _tidy_failure(status, output, capable=False)
+    return failure, not failure
+
+
 def _run_tidy(tool, arguments, env):
     return subprocess.run(
         [tool, *arguments],
@@ -429,12 +483,14 @@ def tidy_cmd(
             else ["--extra-arg=-D__is_consteval_only(...)=false"]
         )
         commands = []
-        for _, entry in selected:
+        by_source = {}
+        for source, entry in selected:
             command = dict(entry)
             original = command.pop("command", "")
             arguments = command.get("arguments") or shlex.split(original)
             command["arguments"] = [flag for flag in arguments if flag not in removed]
             commands.append(command)
+            by_source.setdefault(source, []).append(command)
         (scratch / database.name).write_text(json.dumps(commands))
         tidy_extra = [*extra, *(("--fix",) if fix else ())]
 
@@ -447,11 +503,18 @@ def tidy_cmd(
                 results = workers.map(run, sources)
             else:
                 results = map(run, sources)
+            audited = skipped = 0
             for source, result in zip(sources, results, strict=True):
                 ctx.obj.info(f"Checking {source}")
-                if failure := _tidy_failure(
-                    result.returncode, result.stdout, capable=capable
-                ):
+                failure, excluded = _audit_source(
+                    source, result.returncode, result.stdout, capable=capable,
+                    commands=by_source[source],
+                )
+                if failure:
                     raise RuntimeError(f"clang-tidy failed for {source}:\n{failure}")
-        if not capable:
-            ctx.obj.warning("Excluded P2996 diagnostics unsupported by clang-tidy")
+                if excluded:
+                    skipped += 1
+                    ctx.obj.warning(f"Unsupported reflection diagnostics in {source}")
+                else:
+                    audited += 1
+        ctx.obj.info(f"Translation units audited={audited} reflection-skipped={skipped}")

@@ -60,6 +60,7 @@ inline constexpr std::string_view tools = R\"cfg(${UARCH_LLVM_TOOLS_DIR})cfg\";
 inline constexpr std::string_view compiler = R\"cfg(${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION})cfg\";
 inline constexpr std::string_view flags = R\"cfg(${verify_flags})cfg\";
 }")
+set_source_files_properties(uarch_verify/pmu_gate.cc PROPERTIES COMPILE_OPTIONS "-O3;-fno-lto")
 add_library(uarch_verify_lib STATIC ${verify_sources} $<TARGET_OBJECTS:uarch_probes>)
 find_package(Threads REQUIRED)
 target_link_libraries(uarch_verify_lib PUBLIC uarch::detect Threads::Threads)

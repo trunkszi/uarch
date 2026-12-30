@@ -34,5 +34,15 @@ int main() {
       intersect(static_cast<uarch::tiers::TierId>(255), X86V4) != Scalar)
     return 9;
   static_assert(classify(Snapshot{}) == Scalar);
+  auto preferred = full;
+  preferred.signature.eax = 0x806f0;
+  const DetectPolicy automatic{WidePolicy::Auto};
+  if (classify(preferred) != X86V3 || classify(preferred, automatic) != X86V4) return 10;
+  domain = {preferred, full};
+  if (classify_domain<Snapshot>(domain, automatic) != X86V3) return 11;
+  domain = {preferred, preferred};
+  if (classify_domain<Snapshot>(domain, automatic) != X86V4) return 12;
+  domain[0].xcr0_value = 6;
+  if (classify_domain<Snapshot>(domain, automatic) != X86V3) return 13;
   return 0;
 }

@@ -4,6 +4,7 @@
 namespace uarch::arithmetic {
 /// Exact libdivide-style unsigned division with precomputed add-marker parameters.
 class FastDivisorU64 {
+  static constexpr unsigned NON_POW2_BIT = 0x80, DOUBLE_MAGIC_BIT = 0x100, SUB_ONE_BIT = 0x200;
   std::uint64_t divisor_;
   std::uint64_t magic_;
   std::uint64_t more_;
@@ -19,12 +20,16 @@ class FastDivisorU64 {
     const __uint128_t numerator = __uint128_t{1} << (shift + 64U);
     auto magic = static_cast<std::uint64_t>(numerator / d);
     const auto remainder = static_cast<std::uint64_t>(numerator % d);
-    unsigned more = shift;
+    const auto twice = remainder + remainder;
+    const bool carry = twice >= d || twice < remainder;
+    unsigned more = shift | NON_POW2_BIT;
     if (d - remainder >= (std::uint64_t{1} << shift)) {
       magic += magic;
-      const auto twice = remainder + remainder;
-      if (twice >= d || twice < remainder) ++magic;
+      if (carry) ++magic;
       more |= 64U;
+    } else {
+      // Doubling a rounded reciprocal overshoots by one unless the remainder carries.
+      more |= DOUBLE_MAGIC_BIT | (carry ? 0U : SUB_ONE_BIT);
     }
     return FastDivisorU64(d, magic + 1, more);
   }
@@ -46,6 +51,20 @@ class FastDivisorU64 {
     return {q, n - q * divisor_};
   }
   [[nodiscard, gnu::always_inline]] constexpr bool is_multiple_of(std::uint64_t n) const noexcept { return rem(n) == 0; }
+  /// Use for mixed divisor classes. Powers of two skip the averaging shift.
+  [[nodiscard, gnu::always_inline]] constexpr std::uint64_t div_branchless(std::uint64_t n) const noexcept {
+    const auto multiplier = (magic_ << ((more_ >> 8) & 1U)) - ((more_ >> 9) & 1U);
+    const auto q = static_cast<std::uint64_t>((static_cast<__uint128_t>(n) * multiplier) >> 64);
+    return (((n - q) >> ((more_ >> 7) & 1U)) + q) >> (more_ & 63U);
+  }
+  [[nodiscard, gnu::always_inline]] constexpr std::pair<std::uint64_t, std::uint64_t> div_rem_branchless(
+      std::uint64_t n) const noexcept {
+    const auto q = div_branchless(n);
+    return {q, n - q * divisor_};
+  }
+  [[nodiscard, gnu::always_inline]] constexpr std::uint64_t rem_branchless(std::uint64_t n) const noexcept {
+    return div_rem_branchless(n).second;
+  }
   constexpr bool operator==(const FastDivisorU64&) const noexcept = default;
 };
 

@@ -45,3 +45,4 @@ int main() {
   }
   return 0;
 }
+static_assert(std::same_as<std::iterator_traits<BitOnesView::Iterator>::iterator_category, std::input_iterator_tag>);

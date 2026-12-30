@@ -255,9 +255,12 @@ consteval bool FreestandingAndFacade() {
   values.unchecked_push_back(4);
   auto copy(values);
   copy = values;
-  copy.erase(copy.begin());
+  static_assert(!std::is_convertible_v<decltype(copy)&, inplace_vector<int, 4>&>);
+  if (!copy.try_resize(1) || *copy.data() != 3) return false;
+  copy.clear();
+  copy.unchecked_emplace_back(4);
   uarch::prelude::inplace_vector<int, 4> exported{7, 8};
-  return copy.front() == 4 && uarch::prelude::erase(exported, 7) == 1 && exported.front() == 8;
+  return *copy.data() == 4 && uarch::prelude::erase(exported, 7) == 1 && exported.front() == 8;
 }
 static_assert(FreestandingAndFacade());
 
@@ -351,6 +354,24 @@ static void CheckAbort(F operation) {
   Check(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 }
 void BoundaryRuntime() {
+  CheckAbort([] {
+    inplace_vector<int, 0> value;
+    value.unchecked_emplace_back(1);
+  });
+  CheckAbort([] {
+    inplace_vector<int, 2> value{1};
+    int other{};
+    value.erase(&other);
+  });
+  {
+    inplace_vector<Tracked, 2> seq;
+    for (int n = 0; n < 4; ++n) {
+      seq.unchecked_emplace_back(n);
+      seq.unchecked_emplace_back(n + 1);
+      Check(std::as_const(seq).data()[1].value == n + 1);
+      seq.clear();
+    }
+  }
   CheckAbort([] {
     inplace_vector<int, 0> value;
     value.push_back(1);
@@ -448,4 +469,21 @@ static_assert([] consteval {
   if (!values.try_resize(1, values[0]) || values.size() != 1) return false;
   uarch::container::freestanding::inplace_vector<int, 0> empty;
   return empty.try_resize(0) && !empty.try_resize(1);
+}());
+
+using Bounded = uarch::container::freestanding::inplace_vector<int, 3>;
+static_assert(std::ranges::contiguous_range<const Bounded>);
+static_assert(!std::is_base_of_v<inplace_vector<int, 3>, Bounded>);
+static_assert(std::is_trivially_copyable_v<Bounded>);
+static_assert([] {
+  Bounded a;
+  if (!a.empty() || Bounded::capacity() != 3 || Bounded::max_size() != 3) return false;
+  std::array items{2, 3, 4, 5};
+  if (a.try_append_range(items) != items.begin() + 3 || !a.full() || a.try_emplace_back(6)) return false;
+  const Bounded b = a;
+  if (*b.crbegin() != 4 || b.crend() - b.crbegin() != 3 || b.cend() - b.cbegin() != 3) return false;
+  Bounded c = static_cast<Bounded&&>(a);
+  if (c != b || !c.try_resize(1) || !c.try_resize(2, 7)) return false;
+  swap(a, c);
+  return a > b && c == b && *a.rbegin() == 7;
 }());

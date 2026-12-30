@@ -88,3 +88,10 @@ int main() {
   if (zero.with<^^Small::value>(std::uint64_t{257}).raw() != 2) return 9;
   return 0;
 }
+
+struct UnnamedSpec {
+  using Word = unsigned;
+  unsigned : 3;
+  [[= uarch::bits::Flag{0}]] bool valid;
+};
+static_assert(!uarch::bits::audit_spec<UnnamedSpec>().empty());

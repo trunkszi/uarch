@@ -1,6 +1,7 @@
 #include <uarch/core/layout/abi_class.hpp>
 #include <uarch/core/layout/cache_aligned.hpp>
 #include <uarch/core/layout/no_padding.hpp>
+#include <uarch/core/layout/register_passable.hpp>
 using namespace uarch::layout;
 struct Integers {
   std::uint64_t a, b;
@@ -109,3 +110,38 @@ struct NuaFloatPair {
 static_assert(sizeof(NuaFloatPair) == 8);
 static_assert(aapcs64_classify<NuaFloatPair>() == AbiShape{AbiClass::Sse, AbiClass::Sse, 2});
 int main() {}
+
+struct MutableCopy {
+  int value{};
+  MutableCopy(const MutableCopy&) = default;
+  MutableCopy(MutableCopy&) {}
+};
+struct ConstMove {
+  int value{};
+  ConstMove(const ConstMove&) = default;
+  ConstMove(ConstMove&&) = default;
+  ConstMove(const ConstMove&&) {}
+};
+struct DeletedCopy {
+  int value;
+  DeletedCopy(const DeletedCopy&) = default;
+  DeletedCopy(DeletedCopy&) = delete;
+};
+struct DefaultCopy {
+  MutableCopy value;
+  DefaultCopy(const DefaultCopy&) = default;
+  DefaultCopy(DefaultCopy&) = default;
+};
+struct Unnamed {
+  unsigned : 32;
+  float value;
+};
+static_assert(sysv_classify<Empty>().registers == 0);
+static_assert(aapcs64_classify<Empty>() == AbiShape{AbiClass::Integer, AbiClass::None, 1});
+static_assert(sysv_classify<Unnamed>().lo == AbiClass::Memory);
+static_assert(aapcs64_classify<Unnamed>().lo == AbiClass::Memory);
+static_assert(sysv_classify<MutableCopy>().lo == AbiClass::Memory && !NoPadding<MutableCopy>);
+static_assert(!CallTrivial<DefaultCopy>);
+static_assert(sysv_classify<DefaultCopy>().lo == AbiClass::Memory && !NoPadding<DefaultCopy>);
+static_assert(sysv_classify<ConstMove>().lo == AbiClass::Memory && !NoPadding<ConstMove>);
+static_assert(sysv_classify<DeletedCopy>().registers == 1 && NoPadding<DeletedCopy>);

@@ -14,42 +14,60 @@ class EnumerateView : public std::ranges::view_interface<EnumerateView<V>> {
     requires std::default_initializable<V>
   = default;
   constexpr explicit EnumerateView(V v) : base_(std::move(v)) {}
-  class iterator {
-    std::ranges::iterator_t<V> current_{};
-    std::ranges::range_difference_t<V> index_{0};
+
+ private:
+  template <class Base>
+  class Iterator {
+    std::ranges::iterator_t<Base> current_{};
+    std::ranges::range_difference_t<Base> index_{0};
 
    public:
-    using difference_type = std::ranges::range_difference_t<V>;
-    using value_type = std::tuple<difference_type, std::ranges::range_value_t<V>>;
+    using difference_type = std::ranges::range_difference_t<Base>;
+    using value_type = std::tuple<difference_type, std::ranges::range_value_t<Base>>;
     using iterator_concept = std::forward_iterator_tag;
-    iterator() = default;
-    constexpr iterator(std::ranges::iterator_t<V> it, difference_type i) : current_(it), index_(i) {}
+    Iterator() = default;
+    constexpr Iterator(std::ranges::iterator_t<Base> it, difference_type i) : current_(it), index_(i) {}
     constexpr auto operator*() const {
-      return std::tuple<difference_type, std::ranges::range_reference_t<V>>(index_, *current_);
+      return std::tuple<difference_type, std::ranges::range_reference_t<Base>>(index_, *current_);
     }
-    constexpr iterator& operator++() {
+    constexpr Iterator& operator++() {
       ++current_;
       ++index_;
       return *this;
     }
-    constexpr iterator operator++(int) {
+    constexpr Iterator operator++(int) {
       auto old = *this;
       ++*this;
       return old;
     }
-    friend constexpr bool operator==(const iterator& a, const iterator& b) { return a.current_ == b.current_; }
+    friend constexpr bool operator==(const Iterator& a, const Iterator& b) { return a.current_ == b.current_; }
     [[nodiscard]] constexpr const auto& base() const { return current_; }
   };
-  class sentinel {
-    std::ranges::sentinel_t<V> end_{};
+  template <class Base>
+  class Sentinel {
+    std::ranges::sentinel_t<Base> end_{};
 
    public:
-    sentinel() = default;
-    constexpr explicit sentinel(std::ranges::sentinel_t<V> end) : end_(end) {}
-    friend constexpr bool operator==(const iterator& it, const sentinel& s) { return it.base() == s.end_; }
+    Sentinel() = default;
+    constexpr explicit Sentinel(std::ranges::sentinel_t<Base> end) : end_(end) {}
+    friend constexpr bool operator==(const Iterator<Base>& it, const Sentinel& s) { return it.base() == s.end_; }
   };
+
+ public:
+  using iterator = Iterator<V>;
+  using sentinel = Sentinel<V>;
   constexpr auto begin() { return iterator(std::ranges::begin(base_), 0); }
   constexpr auto end() { return sentinel(std::ranges::end(base_)); }
+  constexpr auto begin() const
+    requires std::ranges::forward_range<const V>
+  {
+    return Iterator<const V>(std::ranges::begin(base_), 0);
+  }
+  constexpr auto end() const
+    requires std::ranges::forward_range<const V>
+  {
+    return Sentinel<const V>(std::ranges::end(base_));
+  }
 };
 struct EnumerateClosure : std::ranges::range_adaptor_closure<EnumerateClosure> {
   template <std::ranges::viewable_range R>
